@@ -891,3 +891,34 @@ test("pdf-redaction-audit v1.0.2 CTM-aware unified engine (Skia/Cairo/ET/TL/arra
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("pdf-redaction-audit v1.0.3 parity: /IC vs /C + CMYK + empty /IC [] + nested /AP, rotated thin rules, escaped/UTF-16LE meta, remediation URL & O(N) unclosed hex flood", async () => {
+  const { auditPdfBuffer } = await import(path.join(ROOT, "skills/pdf-redaction-audit/scripts/pdf-audit.mjs"));
+  const baseText = "BT /F1 12 Tf 100 700 Td (SECRET-TARGET) Tj ET\n";
+  const wrap = (extra) =>
+    Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${baseText.length} >>\nstream\n${baseText}endstream\nendobj\n${extra}\n%%EOF\n`, "latin1");
+
+  assert.equal(auditPdfBuffer(wrap("2 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /C [1 1 1] /IC [0 0 0] >> endobj")).risk_level, "high");
+  assert.equal(auditPdfBuffer(wrap("2 0 obj << /Type /Annot /Subtype /Square /AP << /N 9 0 R >> /Rect [70 690 300 720] /IC [0 0 0 1] >> endobj")).risk_level, "high");
+  assert.equal(auditPdfBuffer(wrap("2 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /C [0 0 0] /IC [1 1 1] >> endobj")).risk_level, "clean");
+  assert.equal(auditPdfBuffer(wrap("2 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /C [0 0 0] /IC [] >> endobj")).risk_level, "clean");
+
+  const rotThin = "BT /F1 12 Tf 120 120 Td (NEAR-RULE) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 100 1 re f Q\n";
+  assert.equal(auditPdfBuffer(Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${rotThin.length} >>\nstream\n${rotThin}endstream\nendobj\n%%EOF\n`, "latin1")).risk_level, "clean");
+  const rotBox = "BT /F1 12 Tf 120 130 Td (UNDER-ROT-BOX) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 100 20 re f Q\n";
+  assert.equal(auditPdfBuffer(Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${rotBox.length} >>\nstream\n${rotBox}endstream\nendobj\n%%EOF\n`, "latin1")).risk_level, "high");
+
+  const metaRep = auditPdfBuffer(
+    Buffer.from("%PDF-1.5\n1 0 obj << /Author (Acrobat \\(Internal\\) Draft) /Title <FFFE41004200> /Contents (Note \\(secret\\) text) >> endobj\n%%EOF\n", "latin1"),
+  );
+  assert.equal(metaRep.signals.info_metadata.Author, "Acrobat (Internal) Draft");
+  assert.equal(metaRep.signals.info_metadata.Title, "AB");
+  assert.equal(metaRep.signals.annotation_contents_count, 1);
+  assert.ok(metaRep.remediation.some((line) => line.includes("https://cueoffice.ai/tools/pdf-redaction-checker")));
+
+  const dosBuf = Buffer.from("%PDF-1.5\n" + "/Author < ".repeat(150000) + "\n%%EOF\n", "latin1");
+  const t0 = performance.now();
+  const dosRep = auditPdfBuffer(dosBuf);
+  assert.equal(dosRep.risk_level, "clean");
+  assert.ok(performance.now() - t0 < 500);
+});
