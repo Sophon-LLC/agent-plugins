@@ -19,7 +19,7 @@ node "<skill-dir>/scripts/ooxml-verify-cli.mjs" proposal.docx --fail-on warning 
 node "<skill-dir>/scripts/ooxml-verify-cli.mjs" board-deck.pptx --max-words-per-slide 120 --max-bullets-per-slide 8
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.4.0, tool `verify_ooxml_quality`, prompt `verify-office-deliverable-before-delivery`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.6.0, tool `verify_ooxml_quality`, prompt `verify-office-deliverable-before-delivery`).
 
 ## What It Verifies (`SOPHON-VERIFY-001`–`010`)
 

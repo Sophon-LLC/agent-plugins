@@ -20,7 +20,7 @@ node "<skill-dir>/scripts/audit-ooxml.mjs" --fail-on high --sarif ooxml-audit.sa
 node "<skill-dir>/scripts/audit-ooxml.mjs" --fail-on medium --canary "REDACTED-SECRET" --json <file-or-dir>
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.4.0, tool `audit_ooxml_locally`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.6.0, tool `audit_ooxml_locally`).
 
 ## What It Checks & Scope Bounds
 

@@ -1,6 +1,6 @@
 {
   "name": "@sophon-llc/agent-plugins",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "description": "Eight zero-dependency, read-only local MIT security/context/diff/quality/hygiene Agent Skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, Progressive OOXML Context L0/L1/L2 extractor, L3 Semantic OOXML Diff engine, deterministic OOXML Quality & Excel Formula-Graph Gate, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",

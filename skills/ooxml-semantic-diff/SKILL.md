@@ -19,7 +19,7 @@ node "<skill-dir>/scripts/ooxml-diff-cli.mjs" v1.docx v2.docx --max-tokens 1500
 node "<skill-dir>/scripts/ooxml-diff-cli.mjs" deck-v1.pptx deck-v2.pptx --include-hidden
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.4.0, tool `diff_ooxml_documents`, prompt `diff-office-revisions-safely`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.6.0, tool `diff_ooxml_documents`, prompt `diff-office-revisions-safely`).
 
 ## What It Detects
 
