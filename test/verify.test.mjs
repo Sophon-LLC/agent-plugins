@@ -16,6 +16,7 @@ const EXPECTED_SKILLS = [
   "meeting-notes-protocol",
   "ooxml-leak-audit",
   "ooxml-progressive-context",
+  "ooxml-quality-gate",
   "ooxml-semantic-diff",
   "pdf-redaction-audit",
   "unicode-invisible-scanner",
@@ -156,7 +157,7 @@ test("all JSON plugin & marketplace manifests parse cleanly, align names/version
   }
 });
 
-test("all 8 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
+test("all 9 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
   const actual = fs
     .readdirSync(path.join(ROOT, "skills"), { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -1395,6 +1396,139 @@ test("ooxml-semantic-diff v1.3.0 handles symlinks, read-only SHA-256 immutabilit
     assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
     assert.equal(spawnSync(process.execPath, [script, "--help", beforeXlsx, afterXlsx], { encoding: "utf8", env }).status, 2);
     assert.equal(spawnSync(process.execPath, [script, beforeXlsx], { encoding: "utf8", env }).status, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("ooxml-quality-gate v1.4.0 handles symlinks, read-only SHA-256 immutability, Excel cycles/missing-caches/R1C1 plugs, DOCX placeholders/bookmarks, SARIF 2.1.0, duplicate ZIP fail-closed, and strict max_tokens", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-verify-skill-test-"));
+  const env = cleanTestEnv();
+  const buildZip = (entries) => {
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = Buffer.from(e.name, "utf8");
+      const raw = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, "utf8");
+      const comp = zlib.deflateRawSync(raw);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(8, 8);
+      lfh.writeUInt32LE(comp.length, 18);
+      lfh.writeUInt32LE(raw.length, 22);
+      lfh.writeUInt16LE(nb.length, 26);
+      localParts.push(lfh, nb, comp);
+
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0);
+      cdh.writeUInt16LE(20, 4);
+      cdh.writeUInt16LE(20, 6);
+      cdh.writeUInt16LE(8, 10);
+      cdh.writeUInt32LE(comp.length, 20);
+      cdh.writeUInt32LE(raw.length, 24);
+      cdh.writeUInt16LE(nb.length, 28);
+      cdh.writeUInt32LE(offset, 42);
+      cdParts.push(cdh, nb);
+      offset += lfh.length + nb.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+  try {
+    const linkDir = path.join(tmp, "linked-verify");
+    fs.symlinkSync(path.join(ROOT, "skills/ooxml-quality-gate"), linkDir);
+    const script = path.join(linkDir, "scripts/ooxml-verify-cli.mjs");
+
+    // 1. XLSX with circular cycle, missing <v>, hardcoded plug, and hidden sheet cycle fenced when --include-hidden omitted
+    const modelXlsx = path.join(tmp, "model.xlsx");
+    fs.writeFileSync(
+      modelXlsx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        {
+          name: "xl/workbook.xml",
+          data: '<workbook><sheets><sheet name="Model" sheetId="1" r:id="r1"/><sheet name="Hidden" sheetId="2" state="veryHidden" r:id="r2"/></sheets></workbook>',
+        },
+        {
+          name: "xl/_rels/workbook.xml.rels",
+          data: '<Relationships><Relationship Id="r1" Target="worksheets/s1.xml"/><Relationship Id="r2" Target="worksheets/s2.xml"/></Relationships>',
+        },
+        {
+          name: "xl/worksheets/s1.xml",
+          data:
+            '<worksheet><sheetData>' +
+            '<row r="1"><c r="A1"><v>10</v></c><c r="B1"><f>A1*2</f><v>20</v></c><c r="C1"><f>C1+1</f></c></row>' +
+            '<row r="2"><c r="A2"><v>11</v></c><c r="B2"><f>A2*2</f><v>22</v></c></row>' +
+            '<row r="3"><c r="A3"><v>12</v></c><c r="B3"><v>999</v></c></row>' +
+            '<row r="4"><c r="A4"><v>13</v></c><c r="B4"><f>A4*2</f><v>26</v></c></row>' +
+            "</sheetData></worksheet>",
+        },
+        {
+          name: "xl/worksheets/s2.xml",
+          data: '<worksheet><sheetData><row r="1"><c r="A1"><f>A1+1</f><v>1</v></c></row></sheetData></worksheet>',
+        },
+      ]),
+    );
+    const hModel = sha256(modelXlsx);
+    const sarifOut = path.join(tmp, "verify.sarif");
+
+    const run = spawnSync(
+      process.execPath,
+      [script, "--fail-on", "error", "--max-tokens", "200", "--sarif", sarifOut, "--json", modelXlsx],
+      { encoding: "utf8", env },
+    );
+    assert.equal(run.status, 1, `Expected exit 1 on failing XLSX model, got ${run.status}: ${run.stderr}`);
+    const parsed = JSON.parse(run.stdout);
+    assert.equal(parsed.checked_count, 1);
+    assert.equal(parsed.failed_count, 1);
+    const rep = parsed.results[0];
+    assert.equal(rep.content_trust, "untrusted_document_data");
+    assert.equal(rep.summary.circular_cycles, 1);
+    assert.equal(rep.summary.missing_formula_caches, 1);
+    assert.equal(rep.summary.hardcoded_plug_overrides, 1);
+    assert.equal(rep.summary.hidden_sheets_skipped, 1);
+    assert.ok(rep.budget.returned_est_tokens <= 200);
+    assert.equal(sha256(modelXlsx), hModel, "Input XLSX must remain byte-for-byte unchanged");
+
+    const sarif = JSON.parse(fs.readFileSync(sarifOut, "utf8"));
+    assert.equal(sarif.version, "2.1.0");
+    assert.equal(sarif.runs[0].tool.driver.name, "ooxml-quality-gate");
+    assert.ok(sarif.runs[0].results.some((r) => r.ruleId === "SOPHON-VERIFY-002"));
+
+    // 2. Clean DOCX passes with exit 0; duplicate ZIP fails closed (exit 2); fail-closed CLI flags
+    const cleanDocx = path.join(tmp, "clean.docx");
+    const dupDocx = path.join(tmp, "dup.docx");
+    fs.writeFileSync(
+      cleanDocx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        { name: "word/document.xml", data: "<w:document><w:body><w:p><w:r><w:t>Approved clean memo.</w:t></w:r></w:p></w:body></w:document>" },
+      ]),
+    );
+    fs.writeFileSync(
+      dupDocx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        { name: "word/document.xml", data: "<w:document><w:body><w:p><w:r><w:t>A</w:t></w:r></w:p></w:body></w:document>" },
+        { name: "word/document.xml", data: "<w:document><w:body><w:p><w:r><w:t>B</w:t></w:r></w:p></w:body></w:document>" },
+      ]),
+    );
+    assert.equal(spawnSync(process.execPath, [script, cleanDocx], { encoding: "utf8", env }).status, 0);
+    assert.equal(spawnSync(process.execPath, [script, dupDocx], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
+    assert.equal(spawnSync(process.execPath, [script, "--help", cleanDocx], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--sarif=", cleanDocx], { encoding: "utf8", env }).status, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

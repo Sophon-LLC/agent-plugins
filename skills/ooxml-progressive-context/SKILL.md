@@ -26,7 +26,7 @@ node "<skill-dir>/scripts/ooxml-context-cli.mjs" contract.docx --level L2 --anch
 node "<skill-dir>/scripts/ooxml-context-cli.mjs" deck.pptx --level L2 --anchor "slide:1-3" --max-tokens 1200
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.3.0, tool `inspect_ooxml_context`, prompt `read-office-document-safely`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.4.0, tool `inspect_ooxml_context`, prompt `read-office-document-safely`).
 
 ## 3-Level Progressive Protocol & Anchors
 
