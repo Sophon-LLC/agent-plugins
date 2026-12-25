@@ -355,6 +355,10 @@ test("pdf-redaction-audit emits safe SARIF 2.1.0, fails closed on bad inputs/fla
       ["redos-digits.pdf", `%PDF-1.4\nBT ${"1".repeat(1_000_000)} ET\n%%EOF\n`],
       ["redos-annot-no-open.pdf", `%PDF-1.4\n${"/Subtype /Square ".repeat(60_000)}\n%%EOF\n`],
       ["redos-annot-no-close.pdf", `%PDF-1.4\n<< ${"/Subtype /Square ".repeat(60_000)}\n%%EOF\n`],
+      [
+        "redos-stream-length-overshoot.pdf",
+        `%PDF-1.4\n${"<< /Length 2500000 >>\nstream\nendstream\n".repeat(60_000)}${"endstrea".repeat(325_000)}\n%%EOF\n`,
+      ],
     ];
     for (const [name, content] of redosPayloads) {
       const p = path.join(tmp, name);
@@ -706,6 +710,18 @@ test("meeting-notes-protocol handles symlinks, multi-file, fail-closed args, str
     assert.match(h1B1, /@Maya/, "Confirmed item under Action Items stays in Bucket 1");
     assert.doesNotMatch(h1B1, /@Alice/, "Item under later # Discussion must NOT be promoted to Bucket 1");
     assert.match(h1B2, /@Alice/, "Item under later # Discussion must land in Bucket 2");
+
+    // ReDoS protection: 80 KB space-padded non-matching heading must complete in linear time (<1s, not ~8s O(L^2))
+    const redosHeadingPath = path.join(tmp, "redos-heading.md");
+    fs.writeFileSync(redosHeadingPath, `#${" ".repeat(40_000)}${"a".repeat(40_000)}\n`, "utf8");
+    const tHead = Date.now();
+    const headRes = spawnSync(process.execPath, [linkedScript, redosHeadingPath], {
+      encoding: "utf8",
+      env,
+      timeout: 2000,
+    });
+    assert.equal(headRes.status, 1, "Non-3-bucket ReDoS heading doc should cleanly exit 1");
+    assert.ok(Date.now() - tHead < 1500, `80 KB heading lint took too long (${Date.now() - tHead}ms >= 1500ms)`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

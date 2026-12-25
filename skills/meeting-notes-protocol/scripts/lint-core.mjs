@@ -9,11 +9,11 @@ export const DEP_RE =
   /(?:法务|审批|上游|接口|排期|预算|合规|依赖|阻塞|等待[^，。,\n]{1,10}|\b(?:legal|approval|upstream|blocker|depends on|budget|security review|waiting on|compliance)\b)/i;
 
 export const CONFIRMED_HEAD_RE =
-  /^#{1,3}\s*(?:.*(?:已确认|(?<!未|待)确认事项|待办|行动项|\bAction\s*Items?\b|\bConfirmed\b|\bCommitments?\b).*)$/i;
+  /^#{1,3}\s+(?!\s).*(?:已确认|(?<!未|待)确认事项|待办|行动项|\bAction\s*Items?\b|\bConfirmed\b|\bCommitments?\b)/i;
 export const IDEAS_HEAD_RE =
-  /^#{1,3}\s*(?:.*(?:待评估|未确认|待确认|设想|想法|探索中|\bIdeas?\b|\bTentative(?:ly)?\b|\bProposals?\b|\bProposed\b|\bUnconfirmed\b).*)$/i;
+  /^#{1,3}\s+(?!\s).*(?:待评估|未确认|待确认|设想|想法|探索中|\bIdeas?\b|\bTentative(?:ly)?\b|\bProposals?\b|\bProposed\b|\bUnconfirmed\b)/i;
 export const RISKS_HEAD_RE =
-  /^#{1,3}\s*(?:.*(?:前提|风险|依赖|卡点|\bRisks?\b|\bDependencies\b|\bCaveats?\b|\bBlockers?\b|\bOpen\s+Questions?\b).*)$/i;
+  /^#{1,3}\s+(?!\s).*(?:前提|风险|依赖|卡点|\bRisks?\b|\bDependencies\b|\bCaveats?\b|\bBlockers?\b|\bOpen\s+Questions?\b)/i;
 
 export const OWNER_RE =
   /(?:(?:^|[\s(（])@[A-Za-z0-9_.\u4e00-\u9fa5-]+|负责人[:：]\s*\S+|Owner:\s*\S+)/i;
