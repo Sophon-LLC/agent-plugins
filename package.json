@@ -1,9 +1,9 @@
 {
   "name": "@sophon-llc/agent-plugins",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Four zero-dependency, read-only local MIT security/hygiene Agent Skills (offline Node.js PDF redaction audit, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
+  "description": "Five zero-dependency, read-only local MIT security/hygiene Agent Skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
@@ -22,6 +22,10 @@
     "codex-plugin",
     "mcp",
     "pdf-redaction",
+    "ooxml",
+    "docx",
+    "xlsx",
+    "pptx",
     "prompt-injection",
     "unicode-security",
     "meeting-notes",

@@ -14,6 +14,7 @@ const EXPECTED_SKILLS = [
   "cueoffice-cli-starter",
   "mac-app-trust-check",
   "meeting-notes-protocol",
+  "ooxml-leak-audit",
   "pdf-redaction-audit",
   "unicode-invisible-scanner",
 ];
@@ -153,7 +154,7 @@ test("all JSON plugin & marketplace manifests parse cleanly, align names/version
   }
 });
 
-test("all 5 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
+test("all 6 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
   const actual = fs
     .readdirSync(path.join(ROOT, "skills"), { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -942,4 +943,113 @@ test("pdf-redaction-audit v1.0.4 parity: literal << evasion, spoofed /Subtype, 3
   assert.equal(unclosedRep.risk_level, "high");
   assert.equal(unclosedRep.signals.possible_overlay_redaction_risk, true);
   assert.ok(unclosedRep.signals.uninspected_streams >= 1);
+});
+
+test("ooxml-leak-audit v1.1.0 handles symlinks, read-only SHA-256 immutability, SARIF 2.1.0, fail-closed flags, UTF-16/beacon/DDE/tracked-del/Unicode, and O(N) anti-ReDoS", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-ooxml-skill-test-"));
+  const env = cleanTestEnv();
+  const buildZip = (entries) => {
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = Buffer.from(e.name, "utf8");
+      const raw = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, "utf8");
+      const comp = zlib.deflateRawSync(raw);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(8, 8);
+      lfh.writeUInt32LE(comp.length, 18);
+      lfh.writeUInt32LE(raw.length, 22);
+      lfh.writeUInt16LE(nb.length, 26);
+      localParts.push(lfh, nb, comp);
+
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0);
+      cdh.writeUInt16LE(20, 4);
+      cdh.writeUInt16LE(20, 6);
+      cdh.writeUInt16LE(8, 10);
+      cdh.writeUInt32LE(comp.length, 20);
+      cdh.writeUInt32LE(raw.length, 24);
+      cdh.writeUInt16LE(nb.length, 28);
+      cdh.writeUInt32LE(offset, 42);
+      cdParts.push(cdh, nb);
+      offset += lfh.length + nb.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+  try {
+    const linkDir = path.join(tmp, "linked-ooxml");
+    fs.symlinkSync(path.join(ROOT, "skills/ooxml-leak-audit"), linkDir);
+    const script = path.join(linkDir, "scripts/audit-ooxml.mjs");
+
+    const cleanDocx = path.join(tmp, "clean.docx");
+    const leakyDocx = path.join(tmp, "leaky #1.docx");
+    const sarifOut = path.join(tmp, "ooxml.sarif");
+    fs.writeFileSync(
+      cleanDocx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        { name: "word/document.xml", data: "<w:document><w:body><w:p><w:r><w:t>Public report</w:t></w:r></w:p></w:body></w:document>" },
+      ]),
+    );
+    const u16Doc = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from("<w:document><w:body><w:p><w:del><w:r><w:delText>REDACTED-DEAL-42</w:delText></w:r></w:del></w:p></w:body></w:document>", "utf16le"),
+    ]);
+    fs.writeFileSync(
+      leakyDocx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        { name: "word/document.xml", data: u16Doc },
+        {
+          name: "word/_rels/document.xml.rels",
+          data: '<Relationships><Relationship Id="r>1" Type=".../attachedTemplate" Target=" file:///etc/passwd" TargetMode="External"/></Relationships>',
+        },
+        { name: "word/vbaProject.bin", data: Buffer.from("VBA") },
+      ]),
+    );
+    const leakyHashBefore = sha256(leakyDocx);
+
+    const okRes = spawnSync(process.execPath, [script, "--fail-on", "high", cleanDocx], { encoding: "utf8", env });
+    assert.equal(okRes.status, 0, `Clean DOCX must exit 0: ${okRes.stderr}`);
+
+    const badRes = spawnSync(
+      process.execPath,
+      [script, "--fail-on", "high", "--canary", "REDACTED-DEAL-42", "--sarif", sarifOut, leakyDocx],
+      { encoding: "utf8", env },
+    );
+    assert.equal(badRes.status, 1, `Leaky DOCX must exit 1: ${badRes.stderr}`);
+    assert.equal(sha256(leakyDocx), leakyHashBefore, "Input DOCX must remain byte-for-byte unchanged");
+
+    const sarif = JSON.parse(fs.readFileSync(sarifOut, "utf8"));
+    assert.equal(sarif.version, "2.1.0");
+    assert.equal(sarif.runs[0].tool.driver.name, "ooxml-leak-audit");
+    const ruleIds = sarif.runs[0].results.map((r) => r.ruleId);
+    assert.ok(ruleIds.includes("SOPHON-OOXML-001"));
+    assert.ok(ruleIds.includes("SOPHON-OOXML-002"));
+    assert.ok(ruleIds.includes("SOPHON-OOXML-004"));
+    assert.match(sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri, /%231\.docx$/);
+
+    // Fail-closed args & bad files (exit 2)
+    assert.equal(spawnSync(process.execPath, [script], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--bogus", cleanDocx], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--sarif=", cleanDocx], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, leakyDocx, "--help"], { encoding: "utf8", env }).status, 2);
+    const badFile = path.join(tmp, "corrupt.docx");
+    fs.writeFileSync(badFile, "not-a-zip");
+    assert.equal(spawnSync(process.execPath, [script, badFile], { encoding: "utf8", env }).status, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

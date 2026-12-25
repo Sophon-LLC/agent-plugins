@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sophon-office-security",
-  "version": "1.0.4",
-  "description": "Four zero-dependency, read-only local MIT security/hygiene Agent Skills (offline Node.js PDF redaction audit, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
+  "version": "1.1.0",
+  "description": "Five zero-dependency, read-only local MIT security/hygiene Agent Skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
   "author": {
     "name": "Sophon LLC",
     "email": "feedback@sophoninc.com",
@@ -13,6 +13,7 @@
   "license": "MIT",
   "keywords": [
     "pdf",
+    "ooxml",
     "redaction",
     "security",
     "unicode",
@@ -26,8 +27,8 @@
     "com.openai": {
       "interface": {
         "displayName": "Sophon Office & Security Skills",
-        "shortDescription": "Offline PDF redaction audit, Unicode prompt-injection scan, meeting notes linter, macOS app preflight & Cue Office CLI skills",
-        "longDescription": "Four read-only, zero-dependency MIT security and hygiene skills (PDF redaction audit, invisible Unicode scanner, meeting notes linter, macOS app trust preflight) plus a Cue Office Desktop CLI workflow skill (supports plan-gated document writes via cueoffice --ops). This plugin repository is MIT-licensed; the separate Cue Office Desktop app is governed by cueoffice.ai/terms.",
+        "shortDescription": "Offline PDF redaction & OOXML (DOCX/XLSX/PPTX) leak audit, Unicode scanner, meeting notes linter, macOS preflight & Cue Office CLI skills",
+        "longDescription": "Five read-only, zero-dependency MIT security and hygiene skills (PDF redaction audit, OOXML DOCX/XLSX/PPTX macro/DDE/beacon/tracked-change leak audit, invisible Unicode scanner, meeting notes linter, macOS app trust preflight) plus a Cue Office Desktop CLI workflow skill (supports plan-gated document writes via cueoffice --ops). This plugin repository is MIT-licensed; the separate Cue Office Desktop app is governed by cueoffice.ai/terms.",
         "developerName": "Sophon LLC",
         "category": "Security",
         "capabilities": [
