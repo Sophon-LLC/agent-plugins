@@ -19,9 +19,9 @@ node "<skill-dir>/scripts/ooxml-verify-cli.mjs" proposal.docx --fail-on warning 
 node "<skill-dir>/scripts/ooxml-verify-cli.mjs" board-deck.pptx --max-words-per-slide 120 --max-bullets-per-slide 8
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.6.0, tool `verify_ooxml_quality`, prompt `verify-office-deliverable-before-delivery`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.7.0, tool `verify_ooxml_quality`, prompt `verify-office-deliverable-before-delivery`).
 
-## What It Verifies (`SOPHON-VERIFY-001`–`010`)
+## What It Verifies (`SOPHON-VERIFY-001`–`014`)
 
 1. **XLSX Financial-Model & Formula-Graph Invariants:**
    - **Cached formula errors (`SOPHON-VERIFY-001`):** `#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#N/A`, `#NUM!`, `#NULL!`, and out-of-bounds `#REF!` tokens inside shifted shared formulas, with precedent cells.
@@ -30,13 +30,16 @@ For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the
    - **Dangling worksheet references (`SOPHON-VERIFY-004`):** References to deleted or misspelled tabs (while safely ignoring external workbook `[1]` links).
    - **R1C1 hardcoded plugs & pattern breaks (`SOPHON-VERIFY-005`):** Detects hardcoded numeric plugs or divergent formulas inside consistent R1C1 columns/rows without false-positiving on bottom/right `SUM`/`AVERAGE`/`SUBTOTAL`/`AGGREGATE` summaries, CSE arrays, or `dataTable` cells.
    - **Volatile functions (`SOPHON-VERIFY-006`):** Inventories `INDIRECT`, `OFFSET`, `NOW`, `TODAY`, `RAND`, `RANDBETWEEN`, `INFO`, and `CELL` while ignoring string literals and Unicode UDFs.
+   - **Broken `<definedNames>` & external workbooks (`SOPHON-VERIFY-011`):** Detects `#REF!` or dangling-worksheet `<definedNames>` (`error`) and external workbook link parts with credential/path-redacted hints (`warning`).
 2. **DOCX Deliverable & Redline Invariants:**
    - **Unresolved template placeholders (`SOPHON-VERIFY-007`):** `{{...}}`, `[TBD]`, `[TODO]`, `[FIXME]`, `[INSERT ...]`, `<<...>>`, and `Lorem ipsum`.
-   - **Broken internal bookmark hyperlinks (`SOPHON-VERIFY-008`):** `<w:hyperlink w:anchor>` pointing to missing `<w:bookmarkStart>` (with strict deleted/vanished run fencing when `--include-hidden` is omitted).
+   - **Broken internal bookmark hyperlinks (`SOPHON-VERIFY-008`):** `<w:hyperlink w:anchor>` pointing to missing `<w:bookmarkStart>` (case-insensitive, with strict deleted/vanished run fencing when `--include-hidden` is omitted).
+   - **Broken `REF`/`PAGEREF` fields & duplicate Defined Terms (`SOPHON-VERIFY-012`):** Flags simple/complex cross-reference fields targeting missing bookmarks (`error`) and duplicate quoted legal Defined Terms (`warning`).
    - **Structure & readiness (`SOPHON-VERIFY-009` / `010`):** Heading hierarchy skips (`H1 -> H3`), ragged/empty tables, unaccepted tracked changes, and internal comments.
 3. **PPTX Executive-Deck Invariants:**
    - **Unresolved placeholders (`SOPHON-VERIFY-007`):** Includes PowerPoint defaults (`Click to add title/subtitle/text`).
    - **Structure, density & readiness (`SOPHON-VERIFY-009` / `010`):** Missing slide titles, empty slides, word/bullet density overflow, hidden slides, and speaker notes.
+   - **Accessibility & brand hygiene (`SOPHON-VERIFY-013` / `014`):** `<p:pic>` images missing WCAG alt-text (ignoring decorative images), unreadable `<10pt` micro-text runs, `>3` explicit Latin font families, and broken internal slide-jump relationships.
 
 ## Safety Rules
 

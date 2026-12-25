@@ -15,6 +15,7 @@ const EXPECTED_SKILLS = [
   "mac-app-trust-check",
   "meeting-notes-protocol",
   "ooxml-leak-audit",
+  "ooxml-lineage-tracer",
   "ooxml-progressive-context",
   "ooxml-quality-gate",
   "ooxml-semantic-diff",
@@ -157,7 +158,7 @@ test("all JSON plugin & marketplace manifests parse cleanly, align names/version
   }
 });
 
-test("all 9 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
+test("all 10 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
   const actual = fs
     .readdirSync(path.join(ROOT, "skills"), { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -1529,6 +1530,92 @@ test("ooxml-quality-gate v1.4.0 handles symlinks, read-only SHA-256 immutability
     assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
     assert.equal(spawnSync(process.execPath, [script, "--help", cleanDocx], { encoding: "utf8", env }).status, 2);
     assert.equal(spawnSync(process.execPath, [script, "--sarif=", cleanDocx], { encoding: "utf8", env }).status, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("ooxml-lineage-tracer v1.5.0 handles symlinks, read-only SHA-256 immutability, multi-hop XLSX precedents & <definedName> bindings, hidden fencing, and fail-closed CLI exit 2", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-trace-skill-test-"));
+  const env = cleanTestEnv();
+  const buildZip = (entries) => {
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = Buffer.from(e.name, "utf8");
+      const raw = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, "utf8");
+      const comp = zlib.deflateRawSync(raw);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(8, 8);
+      lfh.writeUInt32LE(comp.length, 18);
+      lfh.writeUInt32LE(raw.length, 22);
+      lfh.writeUInt16LE(nb.length, 26);
+      localParts.push(lfh, nb, comp);
+
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0);
+      cdh.writeUInt16LE(20, 4);
+      cdh.writeUInt16LE(20, 6);
+      cdh.writeUInt16LE(8, 10);
+      cdh.writeUInt32LE(comp.length, 20);
+      cdh.writeUInt32LE(raw.length, 24);
+      cdh.writeUInt16LE(nb.length, 28);
+      cdh.writeUInt32LE(offset, 42);
+      cdParts.push(cdh, nb);
+      offset += lfh.length + nb.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+  try {
+    const linkDir = path.join(tmp, "linked-trace");
+    fs.symlinkSync(path.join(ROOT, "skills/ooxml-lineage-tracer"), linkDir);
+    const script = path.join(linkDir, "scripts/ooxml-trace-cli.mjs");
+
+    const xlsxPath = path.join(tmp, "model.xlsx");
+    fs.writeFileSync(
+      xlsxPath,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        {
+          name: "xl/workbook.xml",
+          data: '<workbook><sheets><sheet name="Assumptions" sheetId="1" r:id="r1"/><sheet name="Summary" sheetId="2" r:id="r2"/><sheet name="Secret" sheetId="3" state="veryHidden" r:id="r3"/></sheets><definedNames><definedName name="TaxRate">Assumptions!$B$1</definedName></definedNames></workbook>',
+        },
+        {
+          name: "xl/_rels/workbook.xml.rels",
+          data: '<Relationships><Relationship Id="r1" Target="worksheets/s1.xml"/><Relationship Id="r2" Target="worksheets/s2.xml"/><Relationship Id="r3" Target="worksheets/s3.xml"/></Relationships>',
+        },
+        { name: "xl/worksheets/s1.xml", data: '<worksheet><sheetData><row r="1"><c r="B1"><v>0.25</v></c></row></sheetData></worksheet>' },
+        { name: "xl/worksheets/s2.xml", data: '<worksheet><sheetData><row r="1"><c r="B1"><f>1000*(1-TaxRate)</f><v>750</v></c></row></sheetData></worksheet>' },
+        { name: "xl/worksheets/s3.xml", data: '<worksheet><sheetData><row r="1"><c r="A1"><v>999</v></c></row></sheetData></worksheet>' },
+      ]),
+    );
+    const hBefore = sha256(xlsxPath);
+
+    const ok = spawnSync(process.execPath, [script, xlsxPath, "--target", "Summary!B1", "--max-depth", "4"], { encoding: "utf8", env });
+    assert.equal(ok.status, 0, `ooxml-trace-cli failed: ${ok.stderr}`);
+    const out = JSON.parse(ok.stdout);
+    assert.equal(out.valid_ooxml_package, true);
+    assert.equal(out.content_trust, "untrusted_document_data");
+    assert.equal(out.target, "Summary!B1");
+    assert.ok(out.lineage.upstream_precedents.some((x) => x.node === "Assumptions!B1"));
+    assert.equal(sha256(xlsxPath), hBefore, "Input XLSX must remain byte-for-byte unchanged");
+
+    // Hidden sheet target fenced when --include-hidden omitted; whitespace target exits 2
+    assert.equal(spawnSync(process.execPath, [script, xlsxPath, "--target", "Secret!A1"], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, xlsxPath, "--target", "   "], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
+    assert.equal(spawnSync(process.execPath, [script, xlsxPath, "--help"], { encoding: "utf8", env }).status, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -20,7 +20,7 @@ node "<skill-dir>/scripts/audit-pdfs.mjs" --fail-on high --sarif audit.sarif <fi
 # Encrypted PDFs are rated medium (SOPHON-PDF-006): use --fail-on medium (or low) to fail CI on them
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.6.0, tool `audit_pdf_bytes_locally`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.7.0, tool `audit_pdf_bytes_locally`).
 
 ## What It Checks & Scope Bounds
 
