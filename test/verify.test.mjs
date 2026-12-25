@@ -830,3 +830,64 @@ test("mac-app-trust-check passes bash -n, parses multi-flag Hardened Runtime & S
     }
   }
 });
+
+test("pdf-redaction-audit v1.0.2 CTM-aware unified engine (Skia/Cairo/ET/TL/array-dict/surrogates) and RFC 3986 SARIF hardening", async () => {
+  const { auditPdfBuffer } = await import(path.join(ROOT, "skills/pdf-redaction-audit/scripts/pdf-audit.mjs"));
+  const script = path.join(ROOT, "skills/pdf-redaction-audit/scripts/audit-pdfs.mjs");
+  const env = cleanTestEnv();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-v102-test-"));
+  try {
+    // 1. Chrome/Skia DPI scale, Cairo/PDFKit Y-flip, CTM-wrapped BT..ET, mid-string ET, array-of-dict, TL persistence, +/zero-padded nums, >64-vertex pill, default black & /DeviceGray cs
+    const highCases = [
+      ["skia-cm", "%PDF-1.7\n1 0 obj << /Length 120 >> stream\n0.24 0 0 0.24 0 0 cm\nBT /F1 50 Tf 300 2916 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 280 2890 600 80 re f\nendstream endobj\n%%EOF\n"],
+      ["cairo-flip", "%PDF-1.7\n1 0 obj << /Length 120 >> stream\n1 0 0 -1 0 792 cm\nBT /F1 12 Tf 1 0 0 -1 72 100 Tm (SSN: 123-45-6789) Tj ET\n0 0 0 rg 68 88 200 20 re f\nendstream endobj\n%%EOF\n"],
+      ["ctm-bt", "%PDF-1.7\n1 0 obj << /Length 120 >> stream\nq 1 0 0 1 72 700 cm BT /F1 12 Tf 0 0 Td (SSN: 123-45-6789) Tj ET Q\n0 0 0 rg 68 694 200 20 re f\nendstream endobj\n%%EOF\n"],
+      ["embedded-et", "%PDF-1.7\n1 0 obj << /Length 130 >> stream\nBT /F1 12 Tf 72 750 Td (Meeting: 3:00 PM ET) Tj 0 -50 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 68 694 200 20 re f\nendstream endobj\n%%EOF\n"],
+      ["array-dict", "%PDF-1.4\n2 0 obj\n[ 0 << /P (Section 2 > 1 [Draft) >> ]\nendobj\n3 0 obj\n<< /Length 85 >>\nstream\nBT 72 700 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg 70 695 120 18 re f\nendstream\nendobj\n%%EOF\n"],
+      ["tl-across-bt", "%PDF-1.4\n1 0 obj << /Length 165 >> stream\nBT 14 TL 72 760 Td (Title) Tj ET\nq 99 TL Q\nBT 72 700 Td (Line 1) Tj T* T* T* (SSN: 123-45-6789) Tj ET\n0 0 0 rg 70 652 120 14 re f\nendstream endobj\n%%EOF\n"],
+      ["plus-and-zero-pad", "%PDF-1.4\n1 0 obj << /Length 140 >> stream\nBT +72 +700 Td (SSN: 123-45-6789) Tj ET\n0 0 0 rg +000000000000000000000000000070 695 120 18 re f\nendstream endobj\n%%EOF\n"],
+      ["default-black", "%PDF-1.7\n1 0 obj << /Length 95 >> stream\nBT /F1 12 Tf 50 50 Td (SSN: 123-45-6789) Tj ET\n45 45 150 20 re f\nendstream endobj\n%%EOF\n"],
+      ["devicegray-cs", "%PDF-1.7\n1 0 obj << /Length 120 >> stream\n1 1 1 rg BT /F1 12 Tf 50 50 Td (SSN: 123-45-6789) Tj ET\n/DeviceGray cs 45 45 150 20 re f\nendstream endobj\n%%EOF\n"],
+    ];
+    for (const [label, body] of highCases) {
+      assert.equal(auditPdfBuffer(Buffer.from(body, "latin1")).risk_level, "high", `Expected high for ${label}`);
+    }
+
+    // 2. Hex whitespace `<20> Tj` does NOT false-positive
+    const hexSpace = Buffer.from(
+      "%PDF-1.7\n1 0 obj << /Length 80 >> stream\nBT /F1 12 Tf 14 16 Td <20> Tj ET\n0 0 0 rg 10 10 100 20 re f\nendstream endobj\n%%EOF\n",
+      "latin1",
+    );
+    assert.equal(auditPdfBuffer(hexSpace).risk_level, "clean");
+
+    // 3. UTF-16BE surrogate pair (🔒 Report) & hex annotation /Contents
+    const surr = auditPdfBuffer(
+      Buffer.from(
+        "%PDF-1.7\n1 0 obj << /Title <FEFFD83DDD120020005200650070006F00720074> /Contents <FEFF004E006F00740065> >> endobj\n%%EOF\n",
+        "latin1",
+      ),
+    );
+    assert.equal(surr.signals.info_metadata.Title, "🔒 Report");
+    assert.equal(surr.signals.annotation_contents_count, 1);
+
+    // 4. RFC 3986 percent-encoding of SARIF URI + fail-closed empty/newline --sarif / --summary-file
+    const specialPdf = path.join(tmp, "doc #1?x=1%20a.pdf");
+    const sarifOut = path.join(tmp, "special.sarif");
+    fs.writeFileSync(specialPdf, "%PDF-1.7\n1 0 obj << /Author (Test) >> endobj\n%%EOF\n");
+    const r = spawnSync(process.execPath, [script, "--fail-on", "high", "--sarif", sarifOut, specialPdf], {
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(r.status, 0);
+    const uri = JSON.parse(fs.readFileSync(sarifOut, "utf8")).runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri;
+    assert.match(uri, /%231%3Fx%3D1%2520a\.pdf$/);
+    assert.equal(spawnSync(process.execPath, [script, "--sarif=", specialPdf], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--summary-file=", specialPdf], { encoding: "utf8", env }).status, 2);
+    assert.equal(
+      spawnSync(process.execPath, [script, "--sarif", "a.sarif\nfailed-count=0", specialPdf], { encoding: "utf8", env }).status,
+      2,
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

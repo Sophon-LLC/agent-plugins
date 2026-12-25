@@ -20,12 +20,12 @@ node "<skill-dir>/scripts/audit-pdfs.mjs" --fail-on high --sarif audit.sarif <fi
 # Encrypted PDFs are rated medium (SOPHON-PDF-006): use --fail-on medium (or low) to fail CI on them
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.0.7, tool `audit_pdf_bytes_locally`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.0.8, tool `audit_pdf_bytes_locally`).
 
 ## What It Checks & Scope Bounds
 
-1. **Pseudo-redaction overlay leaks (`SOPHON-PDF-001`):** Selectable PDF text layers (both literal `(...)` and hex-encoded `<...>` strings in `Tj`/`TJ`) overlapping opaque dark fill rectangles (`0 g`, `0 0 0 rg`, or CMYK `0 0 0 1 k` `re`/`f`; ignores `<4pt` thin table rules and `1.0 g` white boxes) or dark `/Redact`/`/Square` annotations across raw and `/FlateDecode`-decompressed streams.
-2. **Metadata & unflattened annotations (`SOPHON-PDF-003` / `SOPHON-PDF-005`):** Residual `/Info` dictionary (literal `(...)` and hex UTF-16BE `<FEFF...>` strings, including inside PDF 1.5+ compressed `/ObjStm` streams) and XMP metadata (`Author`, `Creator`, `Producer`, `Title`, `Subject`, `Keywords`) plus unflattened `/Annots` `/Contents` comments.
+1. **Pseudo-redaction overlay leaks (`SOPHON-PDF-001`):** Unified single-pass `O(N)` CTM-aware scanner projects both selectable PDF text layers (literal `(...)` and hex-encoded `<...>` strings in `Tj`/`TJ`/`'`/`"` with `Tm`/`Tlm`/`Td`/`TD`/`TL`/`T*`, including Chrome/Skia DPI scaling and Cairo/PDFKit top-down Y-flips) and stateful dark fill rectangles/polygons (default DeviceGray `0.0`, `g`, `rg`, CMYK `k`, `sc`/`scn`, `/Device* cs` resets; ignores `<4pt` thin table rules and `1.0 g` white boxes) or dark `/Redact`/`/Square` annotations across raw and `/FlateDecode`-decompressed streams.
+2. **Metadata & unflattened annotations (`SOPHON-PDF-003` / `SOPHON-PDF-005`):** Residual `/Info` dictionary (literal `(...)` and surrogate-safe hex UTF-16BE `<FEFF...>` strings, including inside PDF 1.5+ compressed `/ObjStm` streams), XMP metadata (`<x:xmpmeta` or `/Subtype/XML`), and unflattened literal or hex `/Annots` `/Contents` comments.
 3. **Static byte-audit bounds (`SOPHON-PDF-006`):** Inspects PDFs up to `5 MiB` (`MAX_PDF_BYTES`), up to `64` single-stage `/FlateDecode` streams, and global caps of `25,000` text spans and `10,000` dark rectangles using `node:zlib` with zero external dependencies. Encrypted PDFs emit `SOPHON-PDF-006` at `medium` risk (`--fail-on medium`); multi-filter streams or exceeded span/rect/stream/grid caps emit `SOPHON-PDF-006` at `low` risk (`--fail-on low`, never silently passed clean); corrupt (missing `%PDF-`), 0-byte, unreadable, or `>5 MiB` oversized PDFs emit `SOPHON-PDF-006` and fail closed with exit `2`. Directory scans skip symlinked files to avoid symlink cycles.
 
 ## Safety Rules

@@ -13,7 +13,7 @@ const SARIF_RULES = [
     name: 'PossibleOverlayRedactionLeak',
     shortDescription: { text: 'Possible visual black-box overlay over live PDF text' },
     fullDescription: {
-      text: 'Positioned PDF text spans geometrically overlap a dark filled rectangle (grayscale/RGB/CMYK, ignoring <4pt table rules) or dark redaction annotation, indicating an insecure visual overlay leaving underlying text recoverable.',
+      text: 'Positioned PDF text spans (literal or hex-encoded) geometrically overlap a dark filled rectangle (grayscale/RGB/CMYK, ignoring <4pt table rules) or dark redaction annotation, indicating an insecure visual overlay leaving underlying text recoverable.',
     },
     defaultConfiguration: { level: 'error' },
   },
@@ -31,7 +31,7 @@ const SARIF_RULES = [
     name: 'ResidualPdfMetadata',
     shortDescription: { text: 'Residual DocInfo or XMP metadata present in PDF' },
     fullDescription: {
-      text: 'The PDF retains /Info dictionary keys (such as /Author, /Creator, /Producer) or embedded XMP metadata packets that may leak internal identities or tooling.',
+      text: 'The PDF retains /Info dictionary keys (literal or hex UTF-16BE, including inside compressed /ObjStm streams) or embedded XMP metadata packets that may leak internal identities or tooling.',
     },
     defaultConfiguration: { level: 'warning' },
   },
@@ -56,20 +56,27 @@ const SARIF_RULES = [
   {
     id: 'SOPHON-PDF-006',
     name: 'StaticAuditCoverageCaveat',
-    shortDescription: { text: 'Encrypted or non-FlateDecode PDF content could not be statically decoded' },
+    shortDescription: { text: 'Encrypted, non-FlateDecode, invalid, or cap-exceeded PDF content could not be fully audited' },
     fullDescription: {
-      text: 'Static byte-level auditing cannot inspect encrypted payloads, non-FlateDecode filters, or rasterized image text without OCR.',
+      text: 'Static byte-level auditing cannot inspect encrypted payloads, non-FlateDecode filters, files exceeding static safety caps, invalid PDFs, or rasterized image text without OCR.',
     },
     defaultConfiguration: { level: 'note' },
   },
 ];
 
-function safeSarifUri(filePath) {
+function displayRelPath(filePath) {
   const rel = path.relative(process.cwd(), path.resolve(filePath));
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
     return path.basename(filePath);
   }
   return rel.split(path.sep).join('/');
+}
+
+function safeSarifUri(filePath) {
+  return displayRelPath(filePath)
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
 }
 
 function buildSarifLog(results) {
@@ -194,12 +201,22 @@ function parseArgs(argv) {
       opts.summaryFile = requireFlagValue(argv, i, '--summary-file');
       i += 1;
     } else if (a.startsWith('--summary-file=')) {
-      opts.summaryFile = a.slice('--summary-file='.length);
+      const val = a.slice('--summary-file='.length);
+      if (!val) {
+        console.error('Missing value for option: --summary-file');
+        process.exit(2);
+      }
+      opts.summaryFile = val;
     } else if (a === '--sarif') {
       opts.sarifFile = requireFlagValue(argv, i, '--sarif');
       i += 1;
     } else if (a.startsWith('--sarif=')) {
-      opts.sarifFile = a.slice('--sarif='.length);
+      const val = a.slice('--sarif='.length);
+      if (!val) {
+        console.error('Missing value for option: --sarif');
+        process.exit(2);
+      }
+      opts.sarifFile = val;
     } else if (a === '--json') {
       opts.json = true;
     } else if (a === '--allow-empty') {
@@ -216,6 +233,14 @@ function parseArgs(argv) {
   }
   if (!['none', 'low', 'medium', 'high'].includes(opts.failOn)) {
     console.error(`Invalid --fail-on level: ${opts.failOn} (expected high, medium, low, or none)`);
+    process.exit(2);
+  }
+  if (opts.sarifFile && /[\r\n]/.test(opts.sarifFile)) {
+    console.error('Invalid --sarif path: must not contain CR/LF newline characters.');
+    process.exit(2);
+  }
+  if (opts.summaryFile && /[\r\n]/.test(opts.summaryFile)) {
+    console.error('Invalid --summary-file path: must not contain CR/LF newline characters.');
     process.exit(2);
   }
   if (opts.targets.length === 0) {
@@ -353,7 +378,7 @@ function main() {
       lines.push('| File | Risk | Findings |');
       lines.push('| :--- | :---: | :--- |');
       for (const r of results) {
-        const safeFile = safeSarifUri(r.file).replace(/[`|\r\n]/g, '_');
+        const safeFile = displayRelPath(r.file).replace(/[`|\r\n]/g, '_');
         const summary = r.findings.length > 0 ? r.findings[0].replace(/[|\r\n]/g, ' ') : 'No static issues detected';
         lines.push(`| \`${safeFile}\` | \`${r.risk_level}\` | ${summary} |`);
       }
@@ -385,7 +410,7 @@ function main() {
       `highest-risk=${highestRisk}`,
     ];
     if (opts.sarifFile) {
-      outLines.push(`sarif-file=${opts.sarifFile}`);
+      outLines.push(`sarif-file=${opts.sarifFile.replace(/[\r\n]/g, '')}`);
     }
     try {
       fs.appendFileSync(process.env.GITHUB_OUTPUT, outLines.join('\n') + '\n', 'utf8');

@@ -10,7 +10,7 @@ Every bundled Node.js script in this repository runs locally with **zero externa
 
 | Skill | What It Does | Self-Contained Local Runner (Relative to Skill Dir) | Upstream Repo |
 | :--- | :--- | :--- | :--- |
-| **`pdf-redaction-audit`** | Offline PDF black-box pseudo-redaction leak (`SOPHON-PDF-001`), annotation (`SOPHON-PDF-005`), and `/Info` + XMP metadata (`SOPHON-PDF-003`) auditor with OASIS SARIF 2.1.0 output | `scripts/audit-pdfs.mjs` | [`Sophon-LLC/sophon-mcp`](https://github.com/Sophon-LLC/sophon-mcp) (`io.github.Sophon-LLC/sophon-mcp` v1.0.7) |
+| **`pdf-redaction-audit`** | Offline unified `O(N)` CTM-aware PDF black-box pseudo-redaction leak (`SOPHON-PDF-001`), annotation (`SOPHON-PDF-005`), and `/Info` + XMP metadata (`SOPHON-PDF-003`) auditor with RFC 3986 OASIS SARIF 2.1.0 output | `scripts/audit-pdfs.mjs` | [`Sophon-LLC/sophon-mcp`](https://github.com/Sophon-LLC/sophon-mcp) (`io.github.Sophon-LLC/sophon-mcp` v1.0.8) |
 | **`unicode-invisible-scanner`** | Scans files or `stdin` (`-`) for zero-width traps (`U+200B`), bidi overrides (`U+202E`), and hidden Unicode Tag prompt injections (`U+E0000–U+E007F`) | `scripts/scan.mjs` | [`Sophon-LLC/unicode-invisible-scanner`](https://github.com/Sophon-LLC/unicode-invisible-scanner) |
 | **`meeting-notes-protocol`** | Lints AI meeting recaps for commitment slippage (invented owners/dates or hedged ideas promoted to action items) and splits safely into 3 buckets | `scripts/lint-recap.mjs` | [`Sophon-LLC/meeting-notes-protocol`](https://github.com/Sophon-LLC/meeting-notes-protocol) |
 | **`mac-app-trust-check`** | Read-only macOS `.app` bundle preflight: Gatekeeper/notarization, `codesign` Hardened Runtime, quarantine `xattr`, and `Info.plist` privacy permissions | `scripts/check-mac-app.sh` | [`Sophon-LLC/mac-app-trust-check`](https://github.com/Sophon-LLC/mac-app-trust-check) |
@@ -71,7 +71,7 @@ npm test
 ## Related Official Resources
 
 - **Cue Office Agent & Developer Docs (Live HTML + Raw Markdown Mirrors):** [https://cueoffice.ai/docs](https://cueoffice.ai/docs) · [MCP](https://cueoffice.ai/docs/mcp) · [CLI](https://cueoffice.ai/docs/cli) · [Skills](https://cueoffice.ai/docs/skills)
-- **Live MIT Security MCP Server (`v1.0.7`):** [https://github.com/Sophon-LLC/sophon-mcp](https://github.com/Sophon-LLC/sophon-mcp)
+- **Live MIT Security MCP Server (`v1.0.8`):** [https://github.com/Sophon-LLC/sophon-mcp](https://github.com/Sophon-LLC/sophon-mcp)
 - **Cue by Sophon Developer & Security Docs:** [https://heycue.io/developers](https://heycue.io/developers) · [https://heycue.io/security](https://heycue.io/security)
 - **Live Desktop Package Feeds:** [Sophon-LLC/homebrew-tap](https://github.com/Sophon-LLC/homebrew-tap) (macOS) · [Sophon-LLC/scoop-bucket](https://github.com/Sophon-LLC/scoop-bucket) (Windows)
 
