@@ -15,11 +15,12 @@ const EXPECTED_SKILLS = [
   "mac-app-trust-check",
   "meeting-notes-protocol",
   "ooxml-leak-audit",
+  "ooxml-progressive-context",
   "pdf-redaction-audit",
   "unicode-invisible-scanner",
 ];
 
-const ALLOWED_NODE_IMPORTS = new Set(["node:fs", "node:path", "node:url", "node:zlib"]);
+const ALLOWED_NODE_IMPORTS = new Set(["node:crypto", "node:fs", "node:path", "node:url", "node:zlib"]);
 
 function sha256(filePath) {
   return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
@@ -154,7 +155,7 @@ test("all JSON plugin & marketplace manifests parse cleanly, align names/version
   }
 });
 
-test("all 6 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
+test("all 7 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
   const actual = fs
     .readdirSync(path.join(ROOT, "skills"), { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -187,7 +188,7 @@ test("all 6 skills have valid YAML frontmatter, MIT LICENSE, skill-relative path
   // Static zero-network / zero-third-party-dep verification across ALL bundled scripts
   const allSkillFiles = listFilesRecursive(path.join(ROOT, "skills"));
   const mjsScripts = allSkillFiles.filter((f) => f.endsWith(".mjs"));
-  assert.ok(mjsScripts.length >= 6, `Expected >= 6 bundled .mjs scripts, found ${mjsScripts.length}`);
+  assert.ok(mjsScripts.length >= 10, `Expected >= 10 bundled .mjs scripts, found ${mjsScripts.length}`);
 
   for (const file of mjsScripts) {
     const src = fs.readFileSync(file, "utf8");
@@ -1049,6 +1050,224 @@ test("ooxml-leak-audit v1.1.0 handles symlinks, read-only SHA-256 immutability, 
     const badFile = path.join(tmp, "corrupt.docx");
     fs.writeFileSync(badFile, "not-a-zip");
     assert.equal(spawnSync(process.execPath, [script, badFile], { encoding: "utf8", env }).status, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("ooxml-progressive-context v1.2.0 handles symlinks, L0/L1/L2 DOCX/XLSX/PPTX extraction, hidden isolation, Unicode sanitization, strict max_tokens, and fail-closed args", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-ctx-skill-test-"));
+  const env = cleanTestEnv();
+  const buildZip = (entries) => {
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = Buffer.from(e.name, "utf8");
+      const raw = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, "utf8");
+      const comp = zlib.deflateRawSync(raw);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(8, 8);
+      lfh.writeUInt32LE(comp.length, 18);
+      lfh.writeUInt32LE(raw.length, 22);
+      lfh.writeUInt16LE(nb.length, 26);
+      localParts.push(lfh, nb, comp);
+
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0);
+      cdh.writeUInt16LE(20, 4);
+      cdh.writeUInt16LE(20, 6);
+      cdh.writeUInt16LE(8, 10);
+      cdh.writeUInt32LE(comp.length, 20);
+      cdh.writeUInt32LE(raw.length, 24);
+      cdh.writeUInt16LE(nb.length, 28);
+      cdh.writeUInt32LE(offset, 42);
+      cdParts.push(cdh, nb);
+      offset += lfh.length + nb.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+  try {
+    const linkDir = path.join(tmp, "linked-ctx");
+    fs.symlinkSync(path.join(ROOT, "skills/ooxml-progressive-context"), linkDir);
+    const script = path.join(linkDir, "scripts/ooxml-context-cli.mjs");
+
+    // 1. XLSX with visible + veryHidden sheet, formula error on veryHidden sheet, Unicode Tag in sheet name, and 50,000-char giant cell
+    const tagInject = [..."PWN"].map((ch) => String.fromCodePoint(0xe0000 + ch.charCodeAt(0))).join("");
+    const giantCell = "G".repeat(50_000);
+    const xlsxPath = path.join(tmp, "budget.xlsx");
+    fs.writeFileSync(
+      xlsxPath,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        {
+          name: "xl/workbook.xml",
+          data: `<workbook><sheets><sheet name="Summary${tagInject}" sheetId="1" r:id="rId1"/><sheet name="Payroll" sheetId="2" state="veryHidden" r:id="rId2"/></sheets></workbook>`,
+        },
+        {
+          name: "xl/_rels/workbook.xml.rels",
+          data: '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>',
+        },
+        {
+          name: "xl/worksheets/sheet1.xml",
+          data: `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Metric</t></is></c><c r="B1" t="inlineStr"><is><t>Value</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>${giantCell}</t></is></c><c r="B2"><v>42</v></c></row></sheetData></worksheet>`,
+        },
+        {
+          name: "xl/worksheets/sheet2.xml",
+          data: '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>CEO-SALARY-999</t></is></c><c r="B1" t="e"><f>SECRET_DIV/0</f><v>#DIV/0!</v></c></row></sheetData></worksheet>',
+        },
+      ]),
+    );
+    const xlsxHashBefore = sha256(xlsxPath);
+
+    // L0 Manifest
+    const l0Res = spawnSync(process.execPath, [script, xlsxPath, "--level", "L0"], { encoding: "utf8", env });
+    assert.equal(l0Res.status, 0, `L0 failed: ${l0Res.stderr}`);
+    const l0 = JSON.parse(l0Res.stdout);
+    assert.equal(l0.content_trust, "untrusted_document_data");
+    assert.equal(l0.format, "xlsx");
+    assert.equal(l0.security_summary.risk_level, "high");
+    assert.equal(l0.security_summary.very_hidden_sheets_count, 1);
+    assert.ok(l0.security_summary.invisible_unicode_counts.unicode_tag >= 3, "Sheet name Unicode tag must be detected in security_summary");
+    assert.equal(l0.manifest.sheets[0].name, "Summary", "Invisible Unicode Tag must be stripped from sheet name");
+
+    // L1 Outline: veryHidden values & formula_errors MUST be redacted by default; giant cell strictly capped
+    const l1Res = spawnSync(process.execPath, [script, xlsxPath, "--level=L1", "--max-tokens=200"], { encoding: "utf8", env });
+    assert.equal(l1Res.status, 0, `L1 failed: ${l1Res.stderr}`);
+    const l1 = JSON.parse(l1Res.stdout);
+    assert.doesNotMatch(l1Res.stdout, /CEO-SALARY-999/);
+    assert.doesNotMatch(l1Res.stdout, /SECRET_DIV/);
+    assert.ok(
+      l1.budget.returned_est_tokens <= 200,
+      `L1 giant cell must respect max_tokens=200 (got ${l1.budget.returned_est_tokens})`,
+    );
+
+    // L2 giant 50,000-char cell strictly capped by --max-tokens=200 with budget.truncated=true
+    const l2GiantRes = spawnSync(
+      process.execPath,
+      [script, xlsxPath, "--level=L2", "--anchor=sheet:Summary", "--max-tokens=200"],
+      { encoding: "utf8", env },
+    );
+    assert.equal(l2GiantRes.status, 0, `L2 giant cell failed: ${l2GiantRes.stderr}`);
+    const l2Giant = JSON.parse(l2GiantRes.stdout);
+    assert.ok(
+      l2Giant.budget.returned_est_tokens <= 200,
+      `L2 giant cell must respect max_tokens=200 (got ${l2Giant.budget.returned_est_tokens})`,
+    );
+    assert.equal(l2Giant.budget.truncated, true, "L2 giant cell must report budget.truncated=true");
+
+    // L1 with --include-hidden reveals Payroll sheet values
+    const l1HiddenRes = spawnSync(process.execPath, [script, xlsxPath, "--level=L1", "--include-hidden"], { encoding: "utf8", env });
+    assert.equal(l1HiddenRes.status, 0, `L1 --include-hidden failed: ${l1HiddenRes.stderr}`);
+    assert.match(l1HiddenRes.stdout, /CEO-SALARY-999/);
+
+    // All-hidden workbook: default L2 (omitted --anchor) MUST fail closed (exit 2); --include-hidden succeeds (exit 0)
+    const allHiddenXlsx = path.join(tmp, "all-hidden.xlsx");
+    fs.writeFileSync(
+      allHiddenXlsx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        {
+          name: "xl/workbook.xml",
+          data: '<workbook><sheets><sheet name="Payroll" sheetId="1" state="veryHidden" r:id="rId1"/></sheets></workbook>',
+        },
+        {
+          name: "xl/_rels/workbook.xml.rels",
+          data: '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        },
+        {
+          name: "xl/worksheets/sheet1.xml",
+          data: '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>CEO-SALARY-999</t></is></c></row></sheetData></worksheet>',
+        },
+      ]),
+    );
+    const hiddenBlocked = spawnSync(process.execPath, [script, allHiddenXlsx, "--level", "L2"], { encoding: "utf8", env });
+    assert.equal(hiddenBlocked.status, 2, "All-hidden workbook default L2 without --include-hidden must exit 2");
+    const hiddenAllowed = spawnSync(process.execPath, [script, allHiddenXlsx, "--level", "L2", "--include-hidden"], {
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(hiddenAllowed.status, 0, `All-hidden workbook L2 with --include-hidden must exit 0: ${hiddenAllowed.stderr}`);
+    assert.match(hiddenAllowed.stdout, /CEO-SALARY-999/);
+    assert.equal(sha256(xlsxPath), xlsxHashBefore, "Target XLSX must remain byte-for-byte unchanged");
+
+    // 1b. DOCX tracked deletions (<w:del>) & vanished runs (<w:vanish>) isolated by default, exposed with --include-hidden
+    const docxPath = path.join(tmp, "contract.docx");
+    fs.writeFileSync(
+      docxPath,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        {
+          name: "word/document.xml",
+          data: '<w:document><w:body><w:p><w:r><w:t>Approved Term</w:t></w:r><w:del><w:r><w:delText>DELETED-SECRET</w:delText></w:r></w:del><w:r><w:rPr><w:vanish/></w:rPr><w:t>VANISHED-SECRET</w:t></w:r></w:p></w:body></w:document>',
+        },
+      ]),
+    );
+    const docxDefault = spawnSync(process.execPath, [script, docxPath, "--level", "L2", "--anchor", "sec:0"], { encoding: "utf8", env });
+    assert.equal(docxDefault.status, 0, `DOCX default L2 failed: ${docxDefault.stderr}`);
+    assert.match(docxDefault.stdout, /Approved Term/);
+    assert.doesNotMatch(docxDefault.stdout, /DELETED-SECRET/);
+    assert.doesNotMatch(docxDefault.stdout, /VANISHED-SECRET/);
+    const docxWithHidden = spawnSync(
+      process.execPath,
+      [script, docxPath, "--level", "L2", "--anchor", "sec:0", "--include-hidden"],
+      { encoding: "utf8", env },
+    );
+    assert.equal(docxWithHidden.status, 0);
+    assert.match(docxWithHidden.stdout, /DELETED-SECRET/);
+    assert.match(docxWithHidden.stdout, /VANISHED-SECRET/);
+
+    // 2. PPTX where slide 1 is hidden (show="0") and slide 2 is visible: default L2 must skip to slide 2
+    const pptxPath = path.join(tmp, "deck.pptx");
+    fs.writeFileSync(
+      pptxPath,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        {
+          name: "ppt/presentation.xml",
+          data: '<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>',
+        },
+        {
+          name: "ppt/_rels/presentation.xml.rels",
+          data: '<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/></Relationships>',
+        },
+        {
+          name: "ppt/slides/slide1.xml",
+          data: '<p:sld show="0"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>HIDDEN-BOARD-SLIDE</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+        },
+        {
+          name: "ppt/slides/slide2.xml",
+          data: '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Public Q4 Overview</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+        },
+      ]),
+    );
+    const pptxDefaultL2 = spawnSync(process.execPath, [script, pptxPath, "--level", "L2"], { encoding: "utf8", env });
+    assert.equal(pptxDefaultL2.status, 0, `PPTX default L2 failed: ${pptxDefaultL2.stderr}`);
+    assert.doesNotMatch(pptxDefaultL2.stdout, /HIDDEN-BOARD-SLIDE/);
+    assert.match(pptxDefaultL2.stdout, /Public Q4 Overview/);
+
+    // 3. Fail-closed CLI args & corrupt file (exit 2)
+    assert.equal(spawnSync(process.execPath, [script], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
+    assert.equal(spawnSync(process.execPath, [script, xlsxPath, "--help"], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--bogus", xlsxPath], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, xlsxPath, "--max-tokens", "50"], { encoding: "utf8", env }).status, 2);
+    const corrupt = path.join(tmp, "corrupt.docx");
+    fs.writeFileSync(corrupt, "not-a-zip");
+    assert.equal(spawnSync(process.execPath, [script, corrupt], { encoding: "utf8", env }).status, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

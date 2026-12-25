@@ -20,14 +20,14 @@ node "<skill-dir>/scripts/audit-ooxml.mjs" --fail-on high --sarif ooxml-audit.sa
 node "<skill-dir>/scripts/audit-ooxml.mjs" --fail-on medium --canary "REDACTED-SECRET" --json <file-or-dir>
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.1.0, tool `audit_ooxml_locally`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.2.0, tool `audit_ooxml_locally`).
 
 ## What It Checks & Scope Bounds
 
 1. **Active content & DDE (`SOPHON-OOXML-001`):** VBA macros (`vbaProject.bin`), ActiveX controls, Excel 4.0 XLM macro sheets, Word simple/complex/split-run/CDATA `DDEAUTO`/`DDE`/`INCLUDETEXT`/`INCLUDEPICTURE` fields, and Excel DDE (`cmd|`, `powershell|`, `rundll32|`, etc.) or `WEBSERVICE`/`FILTERXML`/`RTD`/`CALL` formulas across arbitrary OPC subpaths.
 2. **External relationship beacons (`SOPHON-OOXML-002`):** Non-hyperlink external `.rels` targets (remote templates, external images, UNC `//`/`\\`/`/\` paths, `file:`, `smb:`, `data:`, `javascript:`, `ms-msdt:`), decoded with UTF-8 and UTF-16LE/BE XML support and quote-aware XML 1.0 attribute parsing.
 3. **Archive & XML integrity (`SOPHON-OOXML-003`):** Zip-Slip path traversal, `.rels` root escapes, case-insensitive duplicate ZIP entry shadowing, and `<!DOCTYPE`/`<!ENTITY` XML XXE declarations (ZIP & ZIP64).
-4. **Hidden/deleted leaks & prompt injections (`SOPHON-OOXML-004`):** Supplied `--canary` matches, unaccepted Word tracked deletions (`<w:del>`/`<w:delText>`/`<w:moveFrom>`), vanished text (`<w:vanish>`/`<w:webHidden>`), Excel `xlSheetVeryHidden` sheets, and embedded invisible Unicode Tag (`U+E0000..U+E007F`) or Bidi Trojan Source (`U+202E`) payloads.
+4. **Hidden/deleted leaks & prompt injections (`SOPHON-OOXML-004`):** Supplied `--canary` matches, unaccepted Word tracked deletions (`<w:del>`/`<w:delText>`/`<w:moveFrom>`), vanished text (`<w:vanish>`/`<w:webHidden>`), Excel `xlSheetVeryHidden` sheets, and embedded invisible Unicode Tag (`U+E0000..U+E007F`) or Bidi Trojan Source (`U+202E`) payloads across text runs, Excel sheet names, and Word comment authors.
 5. **Review notes, metadata & static bounds (`SOPHON-OOXML-005` / `SOPHON-OOXML-006`):** Internal comments, PowerPoint speaker notes (ignoring blank `slidenum` placeholders), hidden sheets/slides, `embeddings/` objects, `docProps`/`customXml`, dangling internal OPC rels, cached Excel formula errors (`#REF!`, `#DIV/0!`), encrypted OLE2/ZIP entries, and bounded decompression caps (`10 MiB` archive, `4 MiB`/entry, `20 MiB` total XML).
 
 ## Safety Rules

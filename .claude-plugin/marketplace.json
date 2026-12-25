@@ -5,15 +5,15 @@
     "email": "feedback@sophoninc.com"
   },
   "metadata": {
-    "description": "Five zero-dependency, read-only local MIT security/hygiene Agent Skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
-    "version": "1.1.0"
+    "description": "Six zero-dependency, read-only local MIT security/context/hygiene Agent Skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, Progressive OOXML Context L0/L1/L2 extractor, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
+    "version": "1.2.0"
   },
   "plugins": [
     {
       "name": "sophon-office-security",
       "source": "./",
-      "description": "Five zero-dependency, read-only local MIT security/hygiene skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
-      "version": "1.1.0",
+      "description": "Six zero-dependency, read-only local MIT security/context/hygiene skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, Progressive OOXML Context L0/L1/L2 extractor, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
+      "version": "1.2.0",
       "author": {
         "name": "Sophon LLC",
         "email": "feedback@sophoninc.com",
