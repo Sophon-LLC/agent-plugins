@@ -16,6 +16,7 @@ const EXPECTED_SKILLS = [
   "meeting-notes-protocol",
   "ooxml-leak-audit",
   "ooxml-lineage-tracer",
+  "ooxml-number-reconcile",
   "ooxml-progressive-context",
   "ooxml-quality-gate",
   "ooxml-semantic-diff",
@@ -1616,6 +1617,113 @@ test("ooxml-lineage-tracer v1.5.0 handles symlinks, read-only SHA-256 immutabili
     assert.equal(spawnSync(process.execPath, [script, xlsxPath, "--target", "   "], { encoding: "utf8", env }).status, 2);
     assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
     assert.equal(spawnSync(process.execPath, [script, xlsxPath, "--help"], { encoding: "utf8", env }).status, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("ooxml-number-reconcile v1.6.0 handles symlinks, read-only SHA-256 immutability, cross-doc mismatch/stale error/SARIF 2.1.0, CJK ①营收, and fail-closed CLI exit 2", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-reconcile-skill-test-"));
+  const env = cleanTestEnv();
+  const buildZip = (entries) => {
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = Buffer.from(e.name, "utf8");
+      const raw = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, "utf8");
+      const comp = zlib.deflateRawSync(raw);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(8, 8);
+      lfh.writeUInt32LE(comp.length, 18);
+      lfh.writeUInt32LE(raw.length, 22);
+      lfh.writeUInt16LE(nb.length, 26);
+      localParts.push(lfh, nb, comp);
+
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0);
+      cdh.writeUInt16LE(20, 4);
+      cdh.writeUInt16LE(20, 6);
+      cdh.writeUInt16LE(8, 10);
+      cdh.writeUInt32LE(comp.length, 20);
+      cdh.writeUInt32LE(raw.length, 24);
+      cdh.writeUInt16LE(nb.length, 28);
+      cdh.writeUInt32LE(offset, 42);
+      cdParts.push(cdh, nb);
+      offset += lfh.length + nb.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+  try {
+    const linkDir = path.join(tmp, "linked-reconcile");
+    fs.symlinkSync(path.join(ROOT, "skills/ooxml-number-reconcile"), linkDir);
+    const script = path.join(linkDir, "scripts/ooxml-reconcile-cli.mjs");
+
+    const srcPath = path.join(tmp, "model.xlsx");
+    const tgtPath = path.join(tmp, "memo.docx");
+    const sarifPath = path.join(tmp, "reconcile.sarif");
+    fs.writeFileSync(
+      srcPath,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        {
+          name: "xl/workbook.xml",
+          data: '<workbook><sheets><sheet name="财务" sheetId="1" r:id="r1"/></sheets></workbook>',
+        },
+        {
+          name: "xl/_rels/workbook.xml.rels",
+          data: '<Relationships><Relationship Id="r1" Target="worksheets/s1.xml"/></Relationships>',
+        },
+        {
+          name: "xl/worksheets/s1.xml",
+          data:
+            '<worksheet><sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>指标</t></is></c><c r="B1" t="inlineStr"><is><t>Q4实际 (万元)</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>营收</t></is></c><c r="B2"><v>1240</v></c></row>' +
+            '<row r="3"><c r="A3" t="inlineStr"><is><t>净利</t></is></c><c r="B3" t="e"><f>B2-#REF!</f><v>#REF!</v></c></row>' +
+            "</sheetData></worksheet>",
+        },
+      ]),
+    );
+    fs.writeFileSync(
+      tgtPath,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        {
+          name: "word/document.xml",
+          data: "<w:document><w:body><w:p><w:r><w:t>①营收达到9999万元。Q4净利为300万元。</w:t></w:r></w:p></w:body></w:document>",
+        },
+      ]),
+    );
+    const hSrc = sha256(srcPath);
+    const hTgt = sha256(tgtPath);
+
+    const run = spawnSync(process.execPath, [script, srcPath, tgtPath, "--sarif", sarifPath], { encoding: "utf8", env });
+    assert.equal(run.status, 1, `Expected exit 1 on mismatch/stale error, got ${run.status}: ${run.stderr}`);
+    const parsed = JSON.parse(run.stdout);
+    assert.equal(parsed.valid_ooxml_pair, true);
+    assert.equal(parsed.content_trust, "untrusted_document_data");
+    assert.equal(parsed.summary.mismatch_count, 1);
+    assert.equal(parsed.summary.stale_source_error_count, 1);
+    assert.equal(sha256(srcPath), hSrc, "Source XLSX must remain byte-for-byte unchanged");
+    assert.equal(sha256(tgtPath), hTgt, "Target DOCX must remain byte-for-byte unchanged");
+
+    const sarif = JSON.parse(fs.readFileSync(sarifPath, "utf8"));
+    assert.equal(sarif.version, "2.1.0");
+    assert.equal(sarif.runs[0].tool.driver.rules.length, 3);
+    assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
+    assert.equal(spawnSync(process.execPath, [script, srcPath], { encoding: "utf8", env }).status, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

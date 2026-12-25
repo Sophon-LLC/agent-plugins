@@ -1,7 +1,7 @@
 {
   "name": "sophon-office-security",
-  "version": "1.7.0",
-  "description": "Nine zero-dependency, read-only local MIT security/context/diff/quality/lineage/hygiene Agent Skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, Progressive OOXML Context L0/L1/L2 extractor, L3 Semantic OOXML Diff engine, 14-rule OOXML Quality & Excel Formula-Graph Gate, multi-hop OOXML Lineage & Impact Tracer, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
+  "version": "1.8.0",
+  "description": "Ten zero-dependency, read-only local MIT security/context/diff/quality/lineage/reconcile/hygiene Agent Skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, Progressive OOXML Context L0/L1/L2 extractor, L3 Semantic OOXML Diff engine, 14-rule OOXML Quality & Excel Formula-Graph Gate, multi-hop OOXML Lineage & Impact Tracer, cross-document OOXML Numeric & Chart Reconciler, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
   "author": {
     "name": "Sophon LLC",
     "email": "feedback@sophoninc.com",
