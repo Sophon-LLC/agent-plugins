@@ -922,3 +922,24 @@ test("pdf-redaction-audit v1.0.3 parity: /IC vs /C + CMYK + empty /IC [] + neste
   assert.equal(dosRep.risk_level, "clean");
   assert.ok(performance.now() - t0 < 500);
 });
+
+test("pdf-redaction-audit v1.0.4 parity: literal << evasion, spoofed /Subtype, 3KB inline /AP, rotated 45deg m/l/h/f thin rule vs box, and unclosed ( fail-safe recovery", async () => {
+  const { auditPdfBuffer } = await import(path.join(ROOT, "skills/pdf-redaction-audit/scripts/pdf-audit.mjs"));
+  const baseText = "BT /F1 12 Tf 100 700 Td (SECRET-V104) Tj ET\n";
+  const wrap = (extra) =>
+    Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${baseText.length} >>\nstream\n${baseText}endstream\nendobj\n${extra}\n%%EOF\n`, "latin1");
+
+  assert.equal(auditPdfBuffer(wrap("2 0 obj << /IC [0 0 0] /Rect [70 690 300 720] /Contents (Note << secret /IC [1 1 1]) /Subtype /Square >> endobj")).risk_level, "high");
+  assert.equal(auditPdfBuffer(wrap("2 0 obj << /Type /Annot /Subtype /Text /Contents (See << /Subtype /Square /Rect [70 690 300 720] /IC [0 0 0] >>) >> endobj")).signals.possible_overlay_redaction_risk, false);
+  assert.equal(auditPdfBuffer(wrap(`2 0 obj << /Type /Annot /AP << /N << /IC [1 1 1] /Pad (${"x".repeat(3000)}) >> >> /Subtype /Square /Rect [70 690 300 720] /IC [0 0 0] >> endobj`)).risk_level, "high");
+
+  const rotPolyThin = "BT /F1 12 Tf 135 135 Td (NEAR-DIAG-POLY) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 m 100 0 l 100 1 l 0 1 l h f Q\n";
+  assert.equal(auditPdfBuffer(Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${rotPolyThin.length} >>\nstream\n${rotPolyThin}endstream\nendobj\n%%EOF\n`, "latin1")).risk_level, "clean");
+  const rotPolyBox = "BT /F1 12 Tf 135 140 Td (UNDER-DIAG-POLY) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 100 100 cm 0 g 0 0 m 100 0 l 100 20 l 0 20 l h f Q\n";
+  assert.equal(auditPdfBuffer(Buffer.from(`%PDF-1.5\n1 0 obj << /Length ${rotPolyBox.length} >>\nstream\n${rotPolyBox}endstream\nendobj\n%%EOF\n`, "latin1")).risk_level, "high");
+
+  const unclosedRep = auditPdfBuffer(wrap("5 0 obj (unclosed\nendobj\n6 0 obj << /Type /Annot /Subtype /Square /Rect [70 690 300 720] /IC [0 0 0] >> endobj"));
+  assert.equal(unclosedRep.risk_level, "high");
+  assert.equal(unclosedRep.signals.possible_overlay_redaction_risk, true);
+  assert.ok(unclosedRep.signals.uninspected_streams >= 1);
+});
