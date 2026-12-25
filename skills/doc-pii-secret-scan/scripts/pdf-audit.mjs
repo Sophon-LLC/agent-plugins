@@ -1,0 +1,1334 @@
+import zlib from 'node:zlib';
+
+const INFO_KEYS = ['Author', 'Creator', 'Producer', 'Title', 'Subject', 'Keywords', 'CreationDate', 'ModDate'];
+const MAX_PDF_BYTES = 5 * 1024 * 1024; // 5 MiB safety cap
+const MAX_FLATE_STREAMS = 64;
+const MAX_INFLATED_PER_STREAM = 2 * 1024 * 1024; // 2 MiB per-stream zip-bomb guard
+const MAX_TOTAL_INFLATED = 8 * 1024 * 1024; // 8 MiB aggregate cap
+
+function isPdfWhitespace(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\0';
+}
+
+function isPdfDelimiter(ch) {
+  return (
+    isPdfWhitespace(ch) ||
+    ch === '(' || ch === ')' || ch === '<' || ch === '>' ||
+    ch === '[' || ch === ']' || ch === '{' || ch === '}' ||
+    ch === '/' || ch === '%'
+  );
+}
+
+/**
+ * Single-pass O(N) forward PDF lexical scanner that tracks multiline literal
+ * strings `(...)`, `% ...` comments, and balanced `<< ... >>` dictionaries to
+ * classify and safely inflate single-stage `/FlateDecode` streams via built-in
+ * `node:zlib` (zero external dependencies).
+ * @param {Buffer} buf
+ * @param {string} latin1
+ */
+function inspectPdfStreams(buf, latin1) {
+  const decodedParts = [];
+  const filteredRanges = [];
+  const allStreamRanges = [];
+  let flateDecompressed = 0;
+  let uninspectedStreams = 0;
+  let totalInflatedBytes = 0;
+  let malformedParenResyncs = 0;
+
+  const n = latin1.length;
+  let i = 0;
+  let dictDepth = 0;
+  let currentDictStart = -1;
+  let lastDictStr = null;
+
+  while (i < n) {
+    const ch = latin1[i];
+
+    // 1. Whitespace preserves the most recently completed top-level dictionary
+    if (isPdfWhitespace(ch)) {
+      i += 1;
+      continue;
+    }
+
+    // 2. PDF comment `% ...` to end-of-line (outside strings) preserves lastDictStr
+    if (ch === '%') {
+      i += 1;
+      while (i < n && latin1[i] !== '\n' && latin1[i] !== '\r') {
+        i += 1;
+      }
+      continue;
+    }
+
+    // 3. Multiline literal string `(...)` with `\` escapes, nested parens & fail-safe unclosed recovery
+    if (ch === '(') {
+      const openPos = i;
+      const scanLimit = Math.min(n, openPos + 65536);
+      let depth = 1;
+      i += 1;
+      while (i < scanLimit && depth > 0) {
+        const sc = latin1[i];
+        if (sc === '\\') {
+          i += 2;
+          continue;
+        }
+        if (sc === '(') depth += 1;
+        else if (sc === ')') depth -= 1;
+        i += 1;
+      }
+      if (depth > 0) {
+        uninspectedStreams += 1;
+        if (malformedParenResyncs < 8) {
+          malformedParenResyncs += 1;
+          i = openPos + 1;
+        } else {
+          i = scanLimit;
+        }
+      }
+      if (dictDepth === 0) lastDictStr = null;
+      continue;
+    }
+
+    // 4. Dictionary delimiters `<<` and `>>`
+    if (ch === '<' && i + 1 < n && latin1[i + 1] === '<') {
+      if (dictDepth === 0) {
+        currentDictStart = i;
+        lastDictStr = null;
+      }
+      dictDepth += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '>' && i + 1 < n && latin1[i + 1] === '>') {
+      if (dictDepth > 0) {
+        dictDepth -= 1;
+        if (dictDepth === 0 && currentDictStart !== -1) {
+          lastDictStr = latin1.slice(currentDictStart, i + 2);
+          currentDictStart = -1;
+        }
+      }
+      i += 2;
+      continue;
+    }
+
+    // 5. Hex string `<...>` (not `<<`) — non-hex unclosed `<` never blinds downstream streams
+    if (ch === '<') {
+      i = skipHexStringIfValid(latin1, i, n);
+      if (dictDepth === 0) lastDictStr = null;
+      continue;
+    }
+
+    // 6. Top-level `stream` keyword followed by optional horizontal spaces/tabs + EOL (`\r\n`, `\n`, or `\r`)
+    if (
+      dictDepth === 0 &&
+      latin1.startsWith('stream', i) &&
+      (i === 0 || isPdfDelimiter(latin1[i - 1]))
+    ) {
+      let afterKw = i + 6;
+      const trailCap = Math.min(n, afterKw + 64);
+      while (afterKw < trailCap && (latin1[afterKw] === ' ' || latin1[afterKw] === '\t')) {
+        afterKw += 1;
+      }
+      let dataStart = -1;
+      if (afterKw + 1 < n && latin1[afterKw] === '\r' && latin1[afterKw + 1] === '\n') {
+        dataStart = afterKw + 2;
+      } else if (afterKw < n && (latin1[afterKw] === '\n' || latin1[afterKw] === '\r')) {
+        dataStart = afterKw + 1;
+      }
+      if (dataStart !== -1) {
+        const dictStr = lastDictStr;
+        lastDictStr = null;
+
+        // Respect direct integer `/Length N` (ignoring indirect `N 0 R` refs) using a
+        // bounded O(1) ISO 32000-1 whitespace probe so embedded `endstream` bytes don't
+        // desync streams AND an overshooting `/Length` can never cause O(N^2) rescanning.
+        let endIdx = -1;
+        let declaredLen = -1;
+        if (dictStr) {
+          const lenMatch = dictStr.match(/\/Length[ \t\r\n]{1,16}(\d{1,12})\b(?![ \t\r\n]{1,16}\d{1,12}[ \t\r\n]{1,16}R)/);
+          if (lenMatch) {
+            const parsed = Number(lenMatch[1]);
+            if (Number.isSafeInteger(parsed) && parsed >= 0 && dataStart + parsed <= n) {
+              let ws = dataStart + parsed;
+              const wsCap = Math.min(n, ws + 32);
+              while (ws < wsCap && isPdfWhitespace(latin1[ws])) ws += 1;
+              if (latin1.startsWith('endstream', ws)) {
+                declaredLen = parsed;
+                endIdx = ws;
+              }
+            }
+          }
+        }
+        if (endIdx === -1) {
+          endIdx = latin1.indexOf('endstream', dataStart);
+        }
+        if (endIdx === -1) {
+          if (dictStr === null || /\/Filter\b/.test(dictStr)) {
+            uninspectedStreams += 1;
+          }
+          break;
+        }
+        i = endIdx + 'endstream'.length;
+        allStreamRanges.push([dataStart, endIdx]);
+
+        if (dictStr === null) {
+          uninspectedStreams += 1;
+          continue;
+        }
+
+        const hasFilter = /\/Filter\b/.test(dictStr);
+        const flateCount = (dictStr.match(/\/FlateDecode\b/g) || []).length;
+        const hasOtherFilter = /\/(ASCII85Decode|ASCIIHexDecode|LZWDecode|RunLengthDecode|CCITTFaxDecode|JBIG2Decode|DCTDecode|JPXDecode|Crypt)\b/.test(dictStr);
+
+        if (!hasFilter) {
+          continue;
+        }
+        filteredRanges.push([dataStart, endIdx]);
+
+        if (flateCount !== 1 || hasOtherFilter || flateDecompressed >= MAX_FLATE_STREAMS || totalInflatedBytes >= MAX_TOTAL_INFLATED) {
+          uninspectedStreams += 1;
+          continue;
+        }
+
+        let dataEnd = declaredLen >= 0 && dataStart + declaredLen <= endIdx ? dataStart + declaredLen : endIdx;
+        if (declaredLen < 0) {
+          if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0a) dataEnd -= 1;
+          if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0d) dataEnd -= 1;
+        }
+        if (dataEnd <= dataStart) continue;
+
+        const rawSlice = buf.subarray(dataStart, dataEnd);
+        const remainingBudget = Math.min(MAX_INFLATED_PER_STREAM, MAX_TOTAL_INFLATED - totalInflatedBytes);
+        let inflated = null;
+        try {
+          inflated = zlib.inflateSync(rawSlice, { maxOutputLength: remainingBudget });
+        } catch {
+          try {
+            inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: remainingBudget });
+          } catch {
+            uninspectedStreams += 1;
+          }
+        }
+        if (inflated) {
+          flateDecompressed += 1;
+          totalInflatedBytes += inflated.length;
+          decodedParts.push(inflated.toString('latin1'));
+        }
+        continue;
+      }
+    }
+
+    // 7. Any other top-level token invalidates lastDictStr
+    if (dictDepth === 0) {
+      lastDictStr = null;
+    }
+    i += 1;
+  }
+
+  const stripRanges = (ranges) => {
+    if (ranges.length === 0) return latin1;
+    const chunks = [];
+    let pos = 0;
+    for (const [rs, re] of ranges) {
+      if (rs > pos) chunks.push(latin1.slice(pos, rs));
+      chunks.push('\n');
+      pos = re;
+    }
+    if (pos < latin1.length) chunks.push(latin1.slice(pos));
+    return chunks.join('');
+  };
+
+  const strippedLatin1 = stripRanges(filteredRanges);
+  const nonStreamLatin1 = stripRanges(allStreamRanges);
+
+  return { decodedParts, strippedLatin1, nonStreamLatin1, flateDecompressed, uninspectedStreams };
+}
+
+const MAX_SPANS_TOTAL = 25000;
+const MAX_RECTS_TOTAL = 10000;
+const MAX_GRID_INSERTIONS = 100000;
+const MAX_LARGE_RECTS = 256;
+const MAX_OVERLAP_CHECKS = 200000;
+const UTF16BE_DECODER = new TextDecoder('utf-16be', { fatal: false });
+const UTF16LE_DECODER = new TextDecoder('utf-16le', { fatal: false });
+const NUM_TOKEN_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const DARK_RESET_CS = new Set(['/DeviceGray', '/DeviceRGB', '/DeviceCMYK', '/CalGray', '/CalRGB', '/G', '/RGB', '/CMYK']);
+
+function isHexChar(ch) {
+  return (
+    (ch >= '0' && ch <= '9') ||
+    (ch >= 'a' && ch <= 'f') ||
+    (ch >= 'A' && ch <= 'F')
+  );
+}
+
+function decodeHexStringToken(rawHex) {
+  let clean = '';
+  for (let i = 0; i < rawHex.length; i += 1) {
+    if (isHexChar(rawHex[i])) clean += rawHex[i];
+  }
+  if (!clean) return '';
+  // Try printable ASCII decode when even-length single-byte hex; otherwise return non-empty marker
+  if (clean.length >= 2 && clean.length % 2 === 0 && clean.length <= 512) {
+    let ascii = '';
+    let allPrintable = true;
+    for (let i = 0; i < clean.length; i += 2) {
+      const code = parseInt(clean.slice(i, i + 2), 16);
+      if (code >= 0x20 && code <= 0x7e) {
+        ascii += String.fromCharCode(code);
+      } else {
+        allPrintable = false;
+        break;
+      }
+    }
+    if (allPrintable) return ascii.trim();
+  }
+  return '<hex>';
+}
+
+function scanPdfLiteralString(str, startIdx, endIdx, captureText) {
+  let i = startIdx + 1; // skip '('
+  let depth = 1;
+  let buf = '';
+  while (i < endIdx && depth > 0) {
+    const ch = str[i];
+    if (ch === '\\' && i + 1 < endIdx) {
+      if (captureText && buf.length < 4096) {
+        const nxt = str[i + 1];
+        if (nxt === 'n') buf += '\n';
+        else if (nxt === 'r') buf += '\r';
+        else if (nxt === 't') buf += '\t';
+        else buf += nxt;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        i += 1;
+        break;
+      }
+    }
+    if (captureText && buf.length < 4096) buf += ch;
+    i += 1;
+  }
+  const cleaned = captureText ? buf.replace(/[^\x20-\x7e\n\t]/g, '').trim() : '';
+  return { text: cleaned, next: i, closed: depth === 0 };
+}
+
+function applyCtm(ctm, x, y) {
+  return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
+}
+
+function concatCtm(m, c) {
+  const next = [
+    m[0] * c[0] + m[1] * c[2],
+    m[0] * c[1] + m[1] * c[3],
+    m[2] * c[0] + m[3] * c[2],
+    m[2] * c[1] + m[3] * c[3],
+    m[4] * c[0] + m[5] * c[2] + c[4],
+    m[4] * c[1] + m[5] * c[3] + c[5],
+  ];
+  return next.every(Number.isFinite) ? next : c;
+}
+
+function getTrailingNums(opStack, count) {
+  if (opStack.length < count) return null;
+  const out = [];
+  const start = opStack.length - count;
+  for (let k = start; k < opStack.length; k += 1) {
+    if (opStack[k].type !== 'num') return null;
+    out.push(opStack[k].val);
+  }
+  return out;
+}
+
+function getAllTrailingNums(opStack) {
+  const out = [];
+  for (let k = opStack.length - 1; k >= 0; k -= 1) {
+    if (opStack[k].type !== 'num') break;
+    out.push(opStack[k].val);
+  }
+  out.reverse();
+  return out;
+}
+
+/**
+ * Unified single-pass O(N) lexical PDF content-stream scanner.
+ * Tracks graphics state (`q`/`Q`, `cm`, default black DeviceGray fill + `g`/`rg`/`k`/`sc`/`scn`/`cs`),
+ * lexical `BT`/`ET` text state with full 6-element `Tm`/`Tlm`/`Td`/`TD`/`TL`/`T*` projected through CTM,
+ * and O(1)-memory unlimited-vertex path bounding boxes (`re`, `m`/`l`/`c`/`v`/`y`/`h`) in shared page space.
+ */
+function extractContentSpansAndDarkRects(streamContent, state) {
+  const spans = [];
+  const rects = [];
+  const n = streamContent.length;
+  let i = 0;
+  let dictDepth = 0;
+  let darkFill = true; // ISO 32000-1 §8.4.1 Table 52 default non-stroking color is DeviceGray 0.0 (black)
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const gsStack = [];
+  let inText = false;
+  let tm = [1, 0, 0, 1, 0, 0];
+  let tlm = [1, 0, 0, 1, 0, 0];
+  let tl = 0;
+  const opStack = [];
+  let pendingPaths = [];
+  let currentBbox = null;
+
+  const pushOp = (item) => {
+    if (opStack.length >= 16) opStack.shift();
+    opStack.push(item);
+  };
+
+  const resetStreamState = () => {
+    darkFill = true;
+    ctm = [1, 0, 0, 1, 0, 0];
+    gsStack.length = 0;
+    inText = false;
+    tm = [1, 0, 0, 1, 0, 0];
+    tlm = [1, 0, 0, 1, 0, 0];
+    tl = 0;
+    opStack.length = 0;
+    pendingPaths = [];
+    currentBbox = null;
+  };
+
+  const emitTextSpan = (text) => {
+    if (!text) return;
+    const [px, py] = applyCtm(ctm, tm[4], tm[5]);
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+    if (state.totalSpans >= MAX_SPANS_TOTAL) {
+      state.hitCap = true;
+      return;
+    }
+    state.totalSpans += 1;
+    spans.push({ text, x: px, y: py });
+  };
+
+  while (i < n) {
+    const ch = streamContent[i];
+    if (isPdfWhitespace(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '%') {
+      i += 1;
+      while (i < n && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      const res = scanPdfLiteralString(streamContent, i, n, dictDepth === 0 && inText);
+      if (dictDepth === 0) {
+        if (inText) pushOp({ type: 'str', text: res.text });
+        else opStack.length = 0;
+      }
+      i = res.next;
+      continue;
+    }
+    if (ch === '<' && i + 1 < n && streamContent[i + 1] === '<') {
+      dictDepth += 1;
+      opStack.length = 0;
+      i += 2;
+      continue;
+    }
+    if (ch === '>' && i + 1 < n && streamContent[i + 1] === '>') {
+      if (dictDepth > 0) dictDepth -= 1;
+      opStack.length = 0;
+      i += 2;
+      continue;
+    }
+    if (ch === '<') {
+      const close = streamContent.indexOf('>', i + 1);
+      if (close === -1) {
+        i = n;
+        break;
+      }
+      if (dictDepth === 0) {
+        if (inText) pushOp({ type: 'hex', text: decodeHexStringToken(streamContent.slice(i + 1, close)) });
+        else opStack.length = 0;
+      }
+      i = close + 1;
+      continue;
+    }
+    if (dictDepth > 0) {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      i += 1;
+      if (inText) {
+        let parts = '';
+        let arrDepth = 1;
+        while (i < n && arrDepth > 0) {
+          const ac = streamContent[i];
+          if (ac === '(') {
+            const res = scanPdfLiteralString(streamContent, i, n, true);
+            if (res.text && parts.length < 4096) parts += res.text;
+            i = res.next;
+          } else if (
+            (ac === '<' && i + 1 < n && streamContent[i + 1] === '<') ||
+            (ac === '>' && i + 1 < n && streamContent[i + 1] === '>')
+          ) {
+            i += 2;
+          } else if (ac === '<') {
+            const close = streamContent.indexOf('>', i + 1);
+            if (close === -1) {
+              i = n;
+              break;
+            }
+            const dec = decodeHexStringToken(streamContent.slice(i + 1, close));
+            if (dec && parts.length < 4096) parts += dec;
+            i = close + 1;
+          } else if (ac === '%') {
+            i += 1;
+            while (i < n && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+          } else if (ac === '[') {
+            arrDepth += 1;
+            i += 1;
+          } else if (ac === ']') {
+            arrDepth -= 1;
+            i += 1;
+          } else {
+            i += 1;
+          }
+        }
+        pushOp({ type: 'arr', text: parts.trim() });
+      } else {
+        let arrDepth = 1;
+        while (i < n && arrDepth > 0) {
+          const ac = streamContent[i];
+          if (ac === '(') {
+            i = scanPdfLiteralString(streamContent, i, n, false).next;
+          } else if (
+            (ac === '<' && i + 1 < n && streamContent[i + 1] === '<') ||
+            (ac === '>' && i + 1 < n && streamContent[i + 1] === '>')
+          ) {
+            i += 2;
+          } else if (ac === '<') {
+            const close = streamContent.indexOf('>', i + 1);
+            i = close === -1 ? n : close + 1;
+          } else if (ac === '%') {
+            i += 1;
+            while (i < n && streamContent[i] !== '\n' && streamContent[i] !== '\r') i += 1;
+          } else if (ac === '[') {
+            arrDepth += 1;
+            i += 1;
+          } else if (ac === ']') {
+            arrDepth -= 1;
+            i += 1;
+          } else {
+            i += 1;
+          }
+        }
+        opStack.length = 0;
+      }
+      continue;
+    }
+    if (ch === '/') {
+      const start = i;
+      i += 1;
+      while (i < n && !isPdfDelimiter(streamContent[i])) i += 1;
+      pushOp({ type: 'name', val: streamContent.slice(start, i) });
+      continue;
+    }
+    if (ch === ']' || ch === '{' || ch === '}' || ch === ')' || ch === '>') {
+      i += 1;
+      opStack.length = 0;
+      continue;
+    }
+
+    const start = i;
+    while (i < n && !isPdfDelimiter(streamContent[i])) i += 1;
+    const tok = streamContent.slice(start, i);
+
+    if (tok.length <= 64 && NUM_TOKEN_RE.test(tok)) {
+      const v = Number(tok);
+      if (Number.isFinite(v)) {
+        pushOp({ type: 'num', val: v });
+      }
+      continue;
+    }
+
+    if (tok === 'stream' || tok === 'endstream' || tok === 'endobj') {
+      resetStreamState();
+    } else if (tok === 'BT') {
+      inText = true;
+      tm = [1, 0, 0, 1, 0, 0];
+      tlm = [1, 0, 0, 1, 0, 0];
+      opStack.length = 0;
+    } else if (tok === 'ET') {
+      inText = false;
+      opStack.length = 0;
+    } else if (inText && tok === 'Tm') {
+      const vals = getTrailingNums(opStack, 6);
+      if (vals) {
+        tm = vals;
+        tlm = vals.slice();
+      }
+      opStack.length = 0;
+    } else if (inText && (tok === 'Td' || tok === 'TD')) {
+      const vals = getTrailingNums(opStack, 2);
+      if (vals) {
+        if (tok === 'TD') tl = -vals[1];
+        tlm = concatCtm([1, 0, 0, 1, vals[0], vals[1]], tlm);
+        tm = tlm.slice();
+      }
+      opStack.length = 0;
+    } else if (tok === 'TL') {
+      const vals = getTrailingNums(opStack, 1);
+      if (vals) tl = vals[0];
+      opStack.length = 0;
+    } else if (inText && tok === 'T*') {
+      tlm = concatCtm([1, 0, 0, 1, 0, -tl], tlm);
+      tm = tlm.slice();
+      opStack.length = 0;
+    } else if (inText && tok === 'Tj') {
+      const top = opStack[opStack.length - 1];
+      if (top && (top.type === 'str' || top.type === 'hex') && top.text) {
+        emitTextSpan(top.text);
+      }
+      opStack.length = 0;
+    } else if (inText && (tok === "'" || tok === '"')) {
+      tlm = concatCtm([1, 0, 0, 1, 0, -tl], tlm);
+      tm = tlm.slice();
+      const top = opStack[opStack.length - 1];
+      if (top && (top.type === 'str' || top.type === 'hex') && top.text) {
+        emitTextSpan(top.text);
+      }
+      opStack.length = 0;
+    } else if (inText && tok === 'TJ') {
+      const top = opStack[opStack.length - 1];
+      if (top && top.type === 'arr' && top.text) {
+        emitTextSpan(top.text);
+      }
+      opStack.length = 0;
+    } else if (tok === 'q') {
+      if (gsStack.length < 64) {
+        gsStack.push({ darkFill, ctm: ctm.slice(), tl });
+      } else {
+        state.hitCap = true;
+      }
+      opStack.length = 0;
+    } else if (tok === 'Q') {
+      if (gsStack.length > 0) {
+        const prev = gsStack.pop();
+        darkFill = prev.darkFill;
+        ctm = prev.ctm;
+        tl = prev.tl;
+      }
+      opStack.length = 0;
+    } else if (tok === 'cm') {
+      const vals = getTrailingNums(opStack, 6);
+      if (vals) ctm = concatCtm(vals, ctm);
+      opStack.length = 0;
+    } else if (tok === 'cs') {
+      const top = opStack[opStack.length - 1];
+      if (top && top.type === 'name') {
+        if (DARK_RESET_CS.has(top.val)) darkFill = true;
+        else if (top.val === '/Pattern') darkFill = false;
+      }
+      opStack.length = 0;
+    } else if (tok === 'g') {
+      const vals = getTrailingNums(opStack, 1);
+      if (vals) darkFill = vals[0] >= 0 && vals[0] <= 0.15;
+      opStack.length = 0;
+    } else if (tok === 'rg') {
+      const vals = getTrailingNums(opStack, 3);
+      if (vals) {
+        darkFill =
+          vals[0] >= 0 && vals[0] <= 0.15 &&
+          vals[1] >= 0 && vals[1] <= 0.15 &&
+          vals[2] >= 0 && vals[2] <= 0.15;
+      }
+      opStack.length = 0;
+    } else if (tok === 'k') {
+      const vals = getTrailingNums(opStack, 4);
+      if (vals) {
+        darkFill = vals[3] >= 0.85 || (vals[0] >= 0.7 && vals[1] >= 0.7 && vals[2] >= 0.7);
+      }
+      opStack.length = 0;
+    } else if (tok === 'sc' || tok === 'scn') {
+      const top = opStack[opStack.length - 1];
+      if (top && top.type === 'name') {
+        darkFill = false;
+      } else {
+        const vals = getAllTrailingNums(opStack);
+        if (vals.length === 1) {
+          darkFill = vals[0] >= 0 && vals[0] <= 0.15;
+        } else if (vals.length === 3) {
+          darkFill =
+            vals[0] >= 0 && vals[0] <= 0.15 &&
+            vals[1] >= 0 && vals[1] <= 0.15 &&
+            vals[2] >= 0 && vals[2] <= 0.15;
+        } else if (vals.length >= 4) {
+          const [c, m, y, k] = vals.slice(-4);
+          darkFill = k >= 0.85 || (c >= 0.7 && m >= 0.7 && y >= 0.7);
+        } else {
+          darkFill = false;
+        }
+      }
+      opStack.length = 0;
+    } else if (tok === 're') {
+      const vals = getTrailingNums(opStack, 4);
+      if (vals) {
+        if (pendingPaths.length < 256) {
+          const [x, y, w, h] = vals;
+          const p0 = applyCtm(ctm, x, y);
+          const p1 = applyCtm(ctm, x + w, y);
+          const p2 = applyCtm(ctm, x, y + h);
+          const p3 = applyCtm(ctm, x + w, y + h);
+          const pts = [p0, p1, p2, p3];
+          let x1 = Infinity;
+          let y1 = Infinity;
+          let x2 = -Infinity;
+          let y2 = -Infinity;
+          let valid = true;
+          for (const [px, py] of pts) {
+            if (!Number.isFinite(px) || !Number.isFinite(py)) {
+              valid = false;
+              break;
+            }
+            if (px < x1) x1 = px;
+            if (px > x2) x2 = px;
+            if (py < y1) y1 = py;
+            if (py > y2) y2 = py;
+          }
+          const edgeW = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          const edgeH = Math.hypot(p2[0] - p0[0], p2[1] - p0[1]);
+          if (valid && edgeW >= 4 && edgeH >= 4) pendingPaths.push({ count: 4, x1, y1, x2, y2 });
+        } else {
+          state.hitCap = true;
+        }
+      }
+      currentBbox = null;
+      opStack.length = 0;
+    } else if (tok === 'm') {
+      const vals = getTrailingNums(opStack, 2);
+      if (vals) {
+        if (pendingPaths.length < 256) {
+          const [px, py] = applyCtm(ctm, vals[0], vals[1]);
+          if (Number.isFinite(px) && Number.isFinite(py)) {
+            currentBbox = { count: 1, x1: px, y1: py, x2: px, y2: py, pts: [[px, py]], hasCurve: false, truncated: false };
+            pendingPaths.push(currentBbox);
+          } else {
+            currentBbox = null;
+          }
+        } else {
+          currentBbox = null;
+          state.hitCap = true;
+        }
+      }
+      opStack.length = 0;
+    } else if (tok === 'l' || tok === 'c' || tok === 'v' || tok === 'y') {
+      const vals = getTrailingNums(opStack, 2);
+      if (currentBbox && vals) {
+        const [px, py] = applyCtm(ctm, vals[0], vals[1]);
+        if (Number.isFinite(px) && Number.isFinite(py)) {
+          currentBbox.count += 1;
+          if (px < currentBbox.x1) currentBbox.x1 = px;
+          if (px > currentBbox.x2) currentBbox.x2 = px;
+          if (py < currentBbox.y1) currentBbox.y1 = py;
+          if (py > currentBbox.y2) currentBbox.y2 = py;
+          if (tok === 'l') {
+            if (currentBbox.pts.length < 256) {
+              currentBbox.pts.push([px, py]);
+            } else {
+              currentBbox.truncated = true;
+            }
+          } else {
+            currentBbox.hasCurve = true;
+          }
+        }
+      }
+      opStack.length = 0;
+    } else if (tok === 'h') {
+      currentBbox = null;
+      opStack.length = 0;
+    } else if (tok === 'f' || tok === 'F' || tok === 'f*' || tok === 'B' || tok === 'B*' || tok === 'b' || tok === 'b*') {
+      if (darkFill && pendingPaths.length > 0) {
+        for (const box of pendingPaths) {
+          if (box.count < 3 || box.x2 - box.x1 < 4 || box.y2 - box.y1 < 4) continue;
+          if (box.pts && !box.hasCurve && !box.truncated && polygonMinThickness(box.pts) < 3.99) continue;
+          if (state.totalRects >= MAX_RECTS_TOTAL) {
+            state.hitCap = true;
+            break;
+          }
+          state.totalRects += 1;
+          rects.push({ x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 });
+        }
+      }
+      pendingPaths = [];
+      currentBbox = null;
+      opStack.length = 0;
+    } else if (tok === 'S' || tok === 's' || tok === 'n') {
+      pendingPaths = [];
+      currentBbox = null;
+      opStack.length = 0;
+    } else {
+      opStack.length = 0;
+    }
+  }
+  return { spans, rects };
+}
+
+function polygonMinThickness(pts) {
+  const n = pts.length;
+  if (n < 3) return 0;
+  let twiceArea = 0;
+  let perimeter = 0;
+  for (let i = 0; i < n; i += 1) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % n];
+    twiceArea += x1 * y2 - x2 * y1;
+    perimeter += Math.hypot(x2 - x1, y2 - y1);
+  }
+  const area = Math.abs(twiceArea) * 0.5;
+  if (perimeter <= 0 || area <= 0) return 0;
+  const h = perimeter * 0.5;
+  const disc = h * h - 4 * area;
+  return disc > 0 ? (h - Math.sqrt(disc)) * 0.5 : h * 0.5;
+}
+
+function skipHexStringIfValid(text, idx, limit) {
+  let j = idx + 1;
+  while (j < limit) {
+    const c = text.charCodeAt(j);
+    const isHex = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+    const isWs = c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 0;
+    if (isHex || isWs) {
+      j += 1;
+      continue;
+    }
+    if (c === 62) return j + 1; // '>'
+    return idx + 1;
+  }
+  return idx + 1;
+}
+
+function stripNestedDictsAndLiterals(dict) {
+  const out = [];
+  const end = dict.length - 2;
+  let i = 2;
+  let depth = 0;
+  while (i < end) {
+    const ch = dict[i];
+    if (ch === '%') {
+      i += 1;
+      while (i < end && dict[i] !== '\n' && dict[i] !== '\r') i += 1;
+      if (depth === 0) out.push(' ');
+      continue;
+    }
+    if (ch === '(') {
+      i = scanPdfLiteralString(dict, i, end, false).next;
+      if (depth === 0) out.push(' ');
+      continue;
+    }
+    if (ch === '<') {
+      if (i + 1 < end && dict[i + 1] === '<') {
+        depth += 1;
+        i += 2;
+        if (depth === 1) out.push(' ');
+        continue;
+      }
+      const nextHex = skipHexStringIfValid(dict, i, end);
+      if (depth === 0) out.push(dict.slice(i, nextHex));
+      i = nextHex;
+      continue;
+    }
+    if (ch === '>' && i + 1 < end && dict[i + 1] === '>') {
+      if (depth > 0) depth -= 1;
+      i += 2;
+      continue;
+    }
+    if (depth === 0) out.push(ch);
+    i += 1;
+  }
+  return out.join('');
+}
+
+function parseAnnotColorArray(dict, key) {
+  const re = new RegExp(`\\/${key}[ \\t\\r\\n]{0,16}\\[([ \\t\\r\\n+\\-\\d.]{0,120})\\]`);
+  const m = dict.match(re);
+  if (!m) return null;
+  const parts = m[1].trim().split(/[ \t\r\n]+/).filter(Boolean);
+  if (parts.length === 0) return [];
+  if (parts.length !== 1 && parts.length !== 3 && parts.length !== 4) return null;
+  const nums = parts.map(Number);
+  return nums.every(Number.isFinite) ? nums : null;
+}
+
+function isDarkColorArray(nums) {
+  if (!nums) return false;
+  if (nums.length === 1) return nums[0] >= 0 && nums[0] <= 0.15;
+  if (nums.length === 3) {
+    return nums[0] >= 0 && nums[0] <= 0.15 && nums[1] >= 0 && nums[1] <= 0.15 && nums[2] >= 0 && nums[2] <= 0.15;
+  }
+  if (nums.length === 4) {
+    return nums[3] >= 0.85 || (nums[0] >= 0.7 && nums[1] >= 0.7 && nums[2] >= 0.7);
+  }
+  return false;
+}
+
+function extractDarkAnnotationRects(text, state) {
+  const rects = [];
+  if (!/\/Subtype[ \t\r\n]{0,16}\/(Square|Redact|Highlight|Ink)\b/.test(text)) {
+    return rects;
+  }
+  const subtypeRe = /\/Subtype[ \t\r\n]{0,16}\/(Square|Redact|Highlight|Ink)\b/g;
+  const maxSpan = 16384;
+  const fwdBudget = Math.max(text.length * 2, 65536);
+  let fwdSpent = 0;
+  let cursor = 0;
+  let malformedParenResyncs = 0;
+  const openStack = [];
+  const triedDictStarts = new Set();
+  const n = text.length;
+  let m;
+  while ((m = subtypeRe.exec(text)) !== null) {
+    const subtype = m[1];
+    const anchor = m.index;
+    const anchorEnd = anchor + m[0].length;
+    while (cursor < anchor) {
+      const ch = text[cursor];
+      if (ch === '%') {
+        cursor += 1;
+        while (cursor < n && text[cursor] !== '\n' && text[cursor] !== '\r') cursor += 1;
+        continue;
+      }
+      if (ch === '(') {
+        const openPos = cursor;
+        const scanLimit = Math.min(n, openPos + 65536);
+        const lit = scanPdfLiteralString(text, openPos, scanLimit, false);
+        if (lit.closed) {
+          cursor = lit.next;
+        } else {
+          state.hitCap = true;
+          if (malformedParenResyncs < 8) {
+            malformedParenResyncs += 1;
+            cursor = openPos + 1;
+          } else {
+            cursor = scanLimit;
+          }
+        }
+        continue;
+      }
+      if (ch === '<') {
+        if (cursor + 1 < n && text[cursor + 1] === '<') {
+          openStack.push(cursor);
+          cursor += 2;
+          continue;
+        }
+        cursor = skipHexStringIfValid(text, cursor, n);
+        continue;
+      }
+      if (ch === '>' && cursor + 1 < n && text[cursor + 1] === '>') {
+        if (openStack.length > 0) openStack.pop();
+        cursor += 2;
+        continue;
+      }
+      cursor += 1;
+    }
+    if (cursor > anchor || openStack.length === 0) continue;
+    const dictStart = openStack[openStack.length - 1];
+    if (anchor - dictStart > maxSpan) continue;
+    if (triedDictStarts.has(dictStart)) continue;
+    triedDictStarts.add(dictStart);
+
+    const limit = Math.min(n, dictStart + maxSpan);
+    let fwd = anchorEnd;
+    let fwdDepth = 1;
+    let dictEnd = -1;
+    while (fwd < limit) {
+      fwdSpent += 1;
+      if (fwdSpent > fwdBudget) {
+        state.hitCap = true;
+        return rects;
+      }
+      const ch = text[fwd];
+      if (ch === '%') {
+        fwd += 1;
+        while (fwd < limit && text[fwd] !== '\n' && text[fwd] !== '\r') fwd += 1;
+        continue;
+      }
+      if (ch === '(') {
+        const openPos = fwd;
+        const lit = scanPdfLiteralString(text, openPos, limit, false);
+        if (lit.closed) {
+          fwd = lit.next;
+        } else {
+          state.hitCap = true;
+          fwd = openPos + 1;
+        }
+        continue;
+      }
+      if (ch === '<') {
+        if (fwd + 1 < limit && text[fwd + 1] === '<') {
+          fwdDepth += 1;
+          fwd += 2;
+          continue;
+        }
+        fwd = skipHexStringIfValid(text, fwd, limit);
+        continue;
+      }
+      if (ch === '>' && fwd + 1 < limit && text[fwd + 1] === '>') {
+        fwdDepth -= 1;
+        fwd += 2;
+        if (fwdDepth === 0) {
+          dictEnd = fwd;
+          break;
+        }
+        continue;
+      }
+      fwd += 1;
+    }
+    if (dictEnd === -1) continue;
+    const topDict = stripNestedDictsAndLiterals(text.slice(dictStart, dictEnd));
+    const rm = topDict.match(
+      /\/Rect[ \t\r\n]{0,16}\[[ \t\r\n]{0,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{1,16}([+\-\d.]{1,24})[ \t\r\n]{0,16}\]/,
+    );
+    if (!rm) continue;
+    const icNums = parseAnnotColorArray(topDict, 'IC');
+    const cNums = icNums ? null : parseAnnotColorArray(topDict, 'C');
+    const isDark = subtype === 'Redact' || (icNums ? isDarkColorArray(icNums) : isDarkColorArray(cNums));
+    if (!isDark) continue;
+    const r1 = Number(rm[1]);
+    const r2 = Number(rm[2]);
+    const r3 = Number(rm[3]);
+    const r4 = Number(rm[4]);
+    if (!Number.isFinite(r1) || !Number.isFinite(r2) || !Number.isFinite(r3) || !Number.isFinite(r4)) continue;
+    const x1 = Math.min(r1, r3);
+    const y1 = Math.min(r2, r4);
+    const x2 = Math.max(r1, r3);
+    const y2 = Math.max(r2, r4);
+    if (x2 - x1 < 4 || y2 - y1 < 4) continue;
+    if (state.totalRects >= MAX_RECTS_TOTAL) {
+      state.hitCap = true;
+      break;
+    }
+    state.totalRects += 1;
+    rects.push({ x1, y1, x2, y2 });
+  }
+  return rects;
+}
+
+function hasAnySpanRectOverlap(spans, rects, state) {
+  if (spans.length === 0 || rects.length === 0) return false;
+  const CELL = 64;
+  const grid = new Map();
+  const largeRects = [];
+  let insertions = 0;
+
+  for (const rc of rects) {
+    const gx1 = Math.floor((rc.x1 - 8) / CELL);
+    const gx2 = Math.floor((rc.x2 + 4) / CELL);
+    const gy1 = Math.floor((rc.y1 - 8) / CELL);
+    const gy2 = Math.floor((rc.y2 + 8) / CELL);
+    const cellCount = (gx2 - gx1 + 1) * (gy2 - gy1 + 1);
+    if (cellCount > 32) {
+      if (largeRects.length < MAX_LARGE_RECTS) {
+        largeRects.push(rc);
+      } else {
+        state.hitCap = true;
+      }
+      continue;
+    }
+    if (insertions + cellCount > MAX_GRID_INSERTIONS) {
+      state.hitCap = true;
+      break;
+    }
+    for (let gx = gx1; gx <= gx2; gx += 1) {
+      for (let gy = gy1; gy <= gy2; gy += 1) {
+        const key = `${gx},${gy}`;
+        let arr = grid.get(key);
+        if (!arr) {
+          arr = [];
+          grid.set(key, arr);
+        }
+        arr.push(rc);
+        insertions += 1;
+      }
+    }
+  }
+
+  let checks = 0;
+  for (const sp of spans) {
+    if (isRedactionPlaceholder(sp.text)) continue;
+    const key = `${Math.floor(sp.x / CELL)},${Math.floor(sp.y / CELL)}`;
+    const arr = grid.get(key);
+    if (arr) {
+      for (const rc of arr) {
+        checks += 1;
+        if (spanOverlapsRect(sp, rc)) return true;
+        if (checks >= MAX_OVERLAP_CHECKS) {
+          state.hitCap = true;
+          return false;
+        }
+      }
+    }
+    for (const rc of largeRects) {
+      checks += 1;
+      if (spanOverlapsRect(sp, rc)) return true;
+      if (checks >= MAX_OVERLAP_CHECKS) {
+        state.hitCap = true;
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+function decodePdfHexMetadata(hexStr) {
+  let clean = '';
+  for (let i = 0; i < hexStr.length; i += 1) {
+    if (isHexChar(hexStr[i])) clean += hexStr[i];
+  }
+  if (!clean) return '';
+  if (clean.length % 2 === 1) clean += '0';
+  const bytes = Buffer.from(clean, 'hex');
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const evenEnd = bytes.length - (bytes.length % 2);
+    const decoded = UTF16BE_DECODER.decode(bytes.subarray(2, evenEnd));
+    return decoded.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    const evenEnd = bytes.length - (bytes.length % 2);
+    const decoded = UTF16LE_DECODER.decode(bytes.subarray(2, evenEnd));
+    return decoded.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  }
+  return bytes.toString('latin1').replace(/[^\x20-\x7e]/g, '').trim();
+}
+
+function extractKeyStringValues(corpora, keyName, maxResults = 20) {
+  const out = [];
+  const keyRe = new RegExp(`\\/${keyName}(?=[\\s(<])`, 'g');
+  for (const txt of corpora) {
+    keyRe.lastIndex = 0;
+    let nextCloseAngle = -2;
+    let m;
+    while ((m = keyRe.exec(txt)) !== null) {
+      let p = m.index + keyName.length + 1;
+      const wsCap = Math.min(txt.length, p + 32);
+      while (p < wsCap && isPdfWhitespace(txt[p])) p += 1;
+      if (p >= txt.length) break;
+
+      let val = '';
+      if (txt[p] === '(') {
+        const res = scanPdfLiteralString(txt, p, txt.length, true);
+        val = res.text;
+        keyRe.lastIndex = Math.max(keyRe.lastIndex, res.next);
+      } else if (txt[p] === '<' && txt[p + 1] !== '<') {
+        if (nextCloseAngle !== -1 && nextCloseAngle <= p) {
+          nextCloseAngle = txt.indexOf('>', p + 1);
+        }
+        if (nextCloseAngle !== -1 && nextCloseAngle - p <= 2048) {
+          val = decodePdfHexMetadata(txt.slice(p + 1, nextCloseAngle));
+          keyRe.lastIndex = Math.max(keyRe.lastIndex, nextCloseAngle + 1);
+        }
+      }
+      if (val) {
+        out.push(val);
+        if (out.length >= maxResults) return out;
+      }
+    }
+  }
+  return out;
+}
+
+function spanOverlapsRect(sp, rc) {
+  return sp.x >= rc.x1 - 8 && sp.x <= rc.x2 + 4 && sp.y >= rc.y1 - 8 && sp.y <= rc.y2 + 8;
+}
+
+function isRedactionPlaceholder(text) {
+  return /^\[?\s*REDACTED\s*\]?$/i.test(String(text || '').trim());
+}
+
+/**
+ * Deterministic in-memory PDF security & metadata hygiene audit.
+ * Performs zero external network calls and never mutates input bytes.
+ * Inspects both raw PDF bytes and standard /FlateDecode streams via built-in node:zlib.
+ * @param {Buffer} buf
+ * @param {{ canary?: string }} [opts]
+ */
+export function auditPdfBuffer(buf, opts = {}) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) {
+    throw new Error('PDF input buffer must be non-empty.');
+  }
+  if (buf.length > MAX_PDF_BYTES) {
+    throw new Error(`PDF exceeds ${MAX_PDF_BYTES} byte local audit limit.`);
+  }
+
+  const latin1 = buf.toString('latin1');
+  const headerMatch = latin1.slice(0, 1024).match(/%PDF-(\d+\.\d+)/);
+  if (!headerMatch) {
+    return {
+      valid_pdf_header: false,
+      bytes: buf.length,
+      risk_level: 'invalid',
+      findings: ['Missing %PDF-x.y header within first 1024 bytes.'],
+      remediation: ['Verify the input is a valid PDF file before auditing.'],
+    };
+  }
+
+  const pdfVersion = headerMatch[1];
+  const eofCount = (latin1.match(/%%EOF/g) || []).length;
+  const hasIncrementalUpdates = eofCount > 1;
+  const isEncrypted = /\/Encrypt\b/.test(latin1);
+
+  const { decodedParts, strippedLatin1, nonStreamLatin1, flateDecompressed, uninspectedStreams: rawUninspected } = inspectPdfStreams(buf, latin1);
+  let uninspectedStreams = rawUninspected;
+  const corpora = [latin1, ...decodedParts];
+  const streamCorpora = [strippedLatin1, ...decodedParts];
+  const annotCorpora = [nonStreamLatin1, ...decodedParts];
+  const scanState = { hitCap: false, totalSpans: 0, totalRects: 0 };
+
+  const hasXmpMetadata = corpora.some((txt) => /<x:xmpmeta\b|\/Subtype[ \t\r\n]{0,16}\/XML\b/i.test(txt));
+  const hasAcroForm = corpora.some((txt) => /\/AcroForm\b/.test(txt));
+  const hasAnnotations = corpora.some((txt) => /\/Annots\b/.test(txt));
+  const hasOptionalContent = corpora.some((txt) => /\/OCProperties\b/.test(txt));
+  const hasCropBox = corpora.some((txt) => /\/CropBox\b/.test(txt));
+  const hasMediaBox = corpora.some((txt) => /\/MediaBox\b/.test(txt));
+
+  // Check /Info metadata across both raw PDF bytes and decompressed streams (e.g. PDF 1.5+ /ObjStm),
+  // supporting escaped literal (...) strings and LibreOffice/Acrobat hex <FEFF...>/<FFFE...> strings.
+  const infoMetadata = {};
+  for (const key of INFO_KEYS) {
+    const vals = extractKeyStringValues(corpora, key, 1);
+    if (vals.length > 0) {
+      infoMetadata[key] = vals[0];
+    }
+  }
+
+  // Geometric overlap check: detect live text spans (literal and hex-encoded strings)
+  // positioned underneath dark filled rectangles (grayscale 0 g, RGB 0 0 0 rg, CMYK 0 0 0 1 k,
+  // ignoring <4pt table rules) or dark /Square|/Redact PDF annotations across raw & decompressed streams.
+  const allSpans = [];
+  const allDarkRects = [];
+  let possibleOverlayRedactionRisk = false;
+  for (let ci = 0; ci < streamCorpora.length; ci += 1) {
+    const { spans, rects } = extractContentSpansAndDarkRects(streamCorpora[ci], scanState);
+    const annotRects = extractDarkAnnotationRects(annotCorpora[ci], scanState);
+    for (const sp of spans) allSpans.push(sp);
+    for (const rc of rects) allDarkRects.push(rc);
+    for (const rc of annotRects) allDarkRects.push(rc);
+    if (!possibleOverlayRedactionRisk && spans.length > 0 && (rects.length > 0 || annotRects.length > 0)) {
+      possibleOverlayRedactionRisk = hasAnySpanRectOverlap(spans, [...rects, ...annotRects], scanState);
+    }
+  }
+  if (!possibleOverlayRedactionRisk && allSpans.length > 0 && allDarkRects.length > 0) {
+    possibleOverlayRedactionRisk = hasAnySpanRectOverlap(allSpans, allDarkRects, scanState);
+  }
+  if (scanState.hitCap) {
+    uninspectedStreams += 1;
+  }
+
+  // Extract unflattened annotation /Contents (...) (with escaped parens) and hex <FEFF...>/<FFFE...> strings
+  const annotContents = extractKeyStringValues(corpora, 'Contents', 200);
+  const annotationContentsCount = annotContents.length;
+
+  let canaryFound = null;
+  if (opts.canary && typeof opts.canary === 'string' && opts.canary.trim().length > 0) {
+    canaryFound = corpora.some((txt) => txt.includes(opts.canary));
+  }
+
+  const findings = [];
+  if (canaryFound === true) {
+    findings.push('CRITICAL: Supplied redacted canary string is still present verbatim in raw or FlateDecode-decompressed PDF streams.');
+  }
+  if (possibleOverlayRedactionRisk) {
+    findings.push('HIGH: Live PDF text coordinates overlap a dark filled rectangle or dark redaction annotation (verify true content removal rather than visual overlay).');
+  }
+  if (isEncrypted) {
+    findings.push('MEDIUM: PDF /Encrypt dictionary detected — encrypted streams cannot be statically audited and require decryption before redaction verification.');
+  }
+  if (Object.keys(infoMetadata).length > 0) {
+    findings.push(`MEDIUM: Residual /Info metadata keys detected (${Object.keys(infoMetadata).join(', ')}).`);
+  }
+  if (hasXmpMetadata) {
+    findings.push('MEDIUM: Embedded XMP XML metadata packet detected (<x:xmpmeta or /Subtype /XML).');
+  }
+  if (hasIncrementalUpdates) {
+    findings.push(`MEDIUM: Multiple %%EOF markers (${eofCount}) indicate incremental saves that may retain pre-redaction revisions.`);
+  }
+  if (hasAcroForm) {
+    findings.push('MEDIUM: Unflattened /AcroForm interactive fields detected (field values may remain editable or extractable).');
+  }
+  if (annotationContentsCount > 0) {
+    findings.push(`MEDIUM: Unflattened PDF annotation /Contents strings detected (${annotationContentsCount}).`);
+  }
+  if (hasOptionalContent) {
+    findings.push('LOW: Optional Content Groups (/OCProperties) detected — hidden layers may contain unrendered text.');
+  }
+  if (uninspectedStreams > 0) {
+    findings.push(`INFO: ${uninspectedStreams} stream(s) used non-FlateDecode filters, failed inflation, or exceeded static decode caps — inspect with qpdf/pdftotext for full coverage.`);
+  }
+  if (hasCropBox && hasMediaBox) {
+    findings.push('INFO: Both /MediaBox and /CropBox present — verify sensitive text outside /CropBox margins was purged.');
+  }
+
+  let riskLevel = 'clean';
+  if (canaryFound === true || possibleOverlayRedactionRisk) {
+    riskLevel = 'high';
+  } else if (
+    isEncrypted ||
+    Object.keys(infoMetadata).length > 0 ||
+    hasXmpMetadata ||
+    hasIncrementalUpdates ||
+    hasAcroForm ||
+    annotationContentsCount > 0
+  ) {
+    riskLevel = 'medium';
+  } else if (hasOptionalContent || uninspectedStreams > 0 || (hasCropBox && hasMediaBox)) {
+    riskLevel = 'low';
+  }
+
+  const scopeNote =
+    'Static audit inspects raw PDF bytes and single-stage /FlateDecode streams (including PDF 1.5+ compressed /ObjStm literal and hex UTF-16BE metadata/annotations) via built-in node:zlib, checking geometric overlap between literal or hex-encoded text spans (global cap 25,000) and dark rectangles/annotations (grayscale, RGB, CMYK; ignoring <4pt rules; global cap 10,000; 2D spatial index with bounded comparison budget). Exceeding static caps, encrypted streams, non-FlateDecode/multi-filter streams, and rasterized image text are flagged as uninspected rather than silently passed clean.';
+
+  return {
+    valid_pdf_header: true,
+    pdf_version: pdfVersion,
+    bytes: buf.length,
+    risk_level: riskLevel,
+    scope_note: scopeNote,
+    signals: {
+      eof_markers: eofCount,
+      incremental_updates: hasIncrementalUpdates,
+      is_encrypted: isEncrypted,
+      flate_streams_decompressed: flateDecompressed,
+      uninspected_streams: uninspectedStreams,
+      info_metadata: infoMetadata,
+      has_xmp_metadata: hasXmpMetadata,
+      has_acroform: hasAcroForm,
+      has_annotations: hasAnnotations || annotationContentsCount > 0,
+      annotation_contents_count: annotationContentsCount,
+      has_optional_content_layers: hasOptionalContent,
+      has_cropbox_and_mediabox: hasCropBox && hasMediaBox,
+      possible_overlay_redaction_risk: possibleOverlayRedactionRisk,
+      canary_found_in_bytes: canaryFound,
+    },
+    findings,
+    remediation: findings.length === 0
+      ? [
+          'No static byte-level, FlateDecode-stream, metadata, or incremental-save warnings detected. Always pair static checks with pdftotext and visual verification before sharing sensitive files.',
+        ]
+      : [
+          'Use true content-stream redaction (not visual black rectangles) and verify extracted text via pdftotext.',
+          'Rewrite or linearize PDFs to eliminate incremental %%EOF revisions and strip /Info + XMP metadata.',
+          'Flatten interactive AcroForm fields and verify /CropBox margins before external sharing.',
+          'Interactive zero-upload browser checker: https://cueoffice.ai/tools/pdf-redaction-checker',
+        ],
+  };
+}
+
+export {
+  INFO_KEYS,
+  MAX_PDF_BYTES,
+  inspectPdfStreams,
+  extractContentSpansAndDarkRects,
+  extractDarkAnnotationRects,
+  extractKeyStringValues,
+  spanOverlapsRect,
+};
