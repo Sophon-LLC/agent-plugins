@@ -1,0 +1,31 @@
+{
+  "name": "@sophon-llc/agent-plugins",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Four zero-dependency, read-only local MIT security/hygiene Agent Skills (offline Node.js PDF redaction audit, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/verify.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sophon-LLC/agent-plugins.git"
+  },
+  "homepage": "https://cueoffice.ai/docs/skills",
+  "keywords": [
+    "agent-skills",
+    "claude-code-plugin",
+    "codex-plugin",
+    "mcp",
+    "pdf-redaction",
+    "prompt-injection",
+    "unicode-security",
+    "meeting-notes",
+    "cue-office",
+    "sophon"
+  ]
+}

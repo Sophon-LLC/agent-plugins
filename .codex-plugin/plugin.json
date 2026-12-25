@@ -1,0 +1,47 @@
+{
+  "name": "sophon-office-security",
+  "version": "1.0.0",
+  "description": "Four zero-dependency, read-only local MIT security/hygiene Agent Skills (offline Node.js PDF redaction audit, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
+  "author": {
+    "name": "Sophon LLC",
+    "email": "feedback@sophoninc.com",
+    "url": "https://sophoninc.com"
+  },
+  "homepage": "https://cueoffice.ai/docs/skills",
+  "repository": "https://github.com/Sophon-LLC/agent-plugins",
+  "license": "MIT",
+  "keywords": [
+    "pdf",
+    "redaction",
+    "security",
+    "unicode",
+    "prompt-injection",
+    "meeting-notes",
+    "macos",
+    "cue-office",
+    "agent-skills"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Sophon Office & Security Skills",
+    "shortDescription": "Offline PDF redaction audit, Unicode prompt-injection scan, meeting notes linter, macOS app preflight & Cue Office CLI skills",
+    "longDescription": "Four read-only, zero-dependency MIT security and hygiene skills (PDF redaction audit, invisible Unicode scanner, meeting notes linter, macOS app trust preflight) plus a Cue Office Desktop CLI workflow skill (supports plan-gated document writes via cueoffice --ops). This plugin repository is MIT-licensed; the separate Cue Office Desktop app is governed by cueoffice.ai/terms.",
+    "developerName": "Sophon LLC",
+    "category": "Security",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://cueoffice.ai/docs/skills",
+    "privacyPolicyURL": "https://cueoffice.ai/privacy",
+    "termsOfServiceURL": "https://cueoffice.ai/terms",
+    "defaultPrompt": [
+      "Audit this redacted PDF offline for hidden text or metadata leaks",
+      "Scan this untrusted transcript or diff for invisible Unicode prompt injections",
+      "Lint this meeting recap for commitment slippage and split into 3 buckets"
+    ],
+    "brandColor": "#0F172A",
+    "screenshots": []
+  }
+}

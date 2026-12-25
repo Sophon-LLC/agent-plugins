@@ -1,0 +1,83 @@
+# Sophon Agent Plugins & Skills (`Sophon-LLC/agent-plugins`)
+
+Four zero-dependency, read-only local **MIT** security/hygiene Agent Skills plus a Cue Office Desktop CLI workflow skill by **Sophon LLC** (Sheridan, Wyoming) for coding and autonomous agents across Claude Code, OpenAI Codex, Cursor, Antigravity, Gemini CLI, Windsurf, GitHub Copilot, OpenCode, and OpenClaw.
+
+Every bundled Node.js script in this repository runs locally with **zero external npm dependencies** (`Node.js >= 20` stdlib), makes **zero network calls**, and operates **strictly read-only** on target files. (`mac-app-trust-check` runs built-in read-only macOS utilities; note that macOS `spctl -a` may query Apple Gatekeeper services online. `cueoffice-cli-starter` is a workflow skill for the separate Freemium Cue Office Desktop app.)
+
+---
+
+## Included Skills (5 Live MIT Skills)
+
+| Skill | What It Does | Self-Contained Local Runner (Relative to Skill Dir) | Upstream Repo |
+| :--- | :--- | :--- | :--- |
+| **`pdf-redaction-audit`** | Offline PDF black-box pseudo-redaction leak (`SOPHON-PDF-001`), annotation (`SOPHON-PDF-005`), and `/Info` + XMP metadata (`SOPHON-PDF-003`) auditor with OASIS SARIF 2.1.0 output | `scripts/audit-pdfs.mjs` | [`Sophon-LLC/sophon-mcp`](https://github.com/Sophon-LLC/sophon-mcp) (`io.github.Sophon-LLC/sophon-mcp` v1.0.7) |
+| **`unicode-invisible-scanner`** | Scans files or `stdin` (`-`) for zero-width traps (`U+200B`), bidi overrides (`U+202E`), and hidden Unicode Tag prompt injections (`U+E0000–U+E007F`) | `scripts/scan.mjs` | [`Sophon-LLC/unicode-invisible-scanner`](https://github.com/Sophon-LLC/unicode-invisible-scanner) |
+| **`meeting-notes-protocol`** | Lints AI meeting recaps for commitment slippage (invented owners/dates or hedged ideas promoted to action items) and splits safely into 3 buckets | `scripts/lint-recap.mjs` | [`Sophon-LLC/meeting-notes-protocol`](https://github.com/Sophon-LLC/meeting-notes-protocol) |
+| **`mac-app-trust-check`** | Read-only macOS `.app` bundle preflight: Gatekeeper/notarization, `codesign` Hardened Runtime, quarantine `xattr`, and `Info.plist` privacy permissions | `scripts/check-mac-app.sh` | [`Sophon-LLC/mac-app-trust-check`](https://github.com/Sophon-LLC/mac-app-trust-check) |
+| **`cueoffice-cli-starter`** | Workflow skill for the shipped Cue Office Desktop CLI (`install-cli`, `guide <docs\|sheets\|slides> --json`, `--dry-run`, `--out`, `mcp install <agent\|all> --compact-schemas`, exit codes `0–4`; requires Cue Office Desktop app, Freemium per [`cueoffice.ai/terms`](https://cueoffice.ai/terms)) | Desktop binary (`cueoffice`) | [Cue Office Agent Docs](https://cueoffice.ai/docs) |
+
+---
+
+## Installation
+
+### 1. Claude Code Plugin Marketplace
+
+```bash
+claude plugin marketplace add Sophon-LLC/agent-plugins
+claude plugin install sophon-office-security@sophon-agent-plugins
+```
+
+### 2. Local Skill Directory Install (Per-Harness Paths)
+
+Clone this repository once and copy `skills/*` (each skill directory bundles its own MIT `LICENSE`) into the directory scanned by your coding agent:
+
+- **Shared `.agents/skills` harnesses** (OpenAI Codex CLI, Cursor, Gemini CLI / Antigravity, GitHub Copilot, OpenCode): `~/.agents/skills/`
+- **Claude Code (manual copy without plugin CLI):** `~/.claude/skills/`
+- **Windsurf:** `~/.codeium/windsurf/skills/`
+- **OpenClaw:** `~/.openclaw/skills/`
+
+```bash
+git clone --depth 1 https://github.com/Sophon-LLC/agent-plugins.git /tmp/sophon-agent-plugins
+TARGET_DIR="${HOME}/.agents/skills"   # or ~/.claude/skills, ~/.codeium/windsurf/skills, ~/.openclaw/skills
+mkdir -p "${TARGET_DIR}"
+cp -R /tmp/sophon-agent-plugins/skills/* "${TARGET_DIR}/"
+rm -rf /tmp/sophon-agent-plugins
+```
+
+### 3. Direct Local Execution (Zero `npm install`)
+
+From a local checkout (or replacing `<skill-dir>` with your installed skill directory such as `~/.agents/skills/<skill-name>`):
+
+```bash
+node skills/pdf-redaction-audit/scripts/audit-pdfs.mjs path/to/file.pdf
+node skills/unicode-invisible-scanner/scripts/scan.mjs path/to/transcript.txt
+git diff | node skills/unicode-invisible-scanner/scripts/scan.mjs -
+node skills/meeting-notes-protocol/scripts/lint-recap.mjs path/to/recap.md
+bash skills/mac-app-trust-check/scripts/check-mac-app.sh "/Applications/SomeApp.app"
+```
+
+---
+
+## Verification & Automated Tests
+
+Run the zero-dependency Node.js test suite (`Node.js >= 20`) verifying all plugin manifests, `SKILL.md` YAML frontmatter, symlink-safe CLI execution, read-only SHA-256 file immutability, SARIF 2.1.0 PDF leak reporting, Unicode Tag prompt-injection decoding (`stdin` & file), 3-bucket meeting recap splitting, and macOS `.app` verification:
+
+```bash
+npm test
+```
+
+---
+
+## Related Official Resources
+
+- **Cue Office Agent & Developer Docs (Live HTML + Raw Markdown Mirrors):** [https://cueoffice.ai/docs](https://cueoffice.ai/docs) · [MCP](https://cueoffice.ai/docs/mcp) · [CLI](https://cueoffice.ai/docs/cli) · [Skills](https://cueoffice.ai/docs/skills)
+- **Live MIT Security MCP Server (`v1.0.7`):** [https://github.com/Sophon-LLC/sophon-mcp](https://github.com/Sophon-LLC/sophon-mcp)
+- **Cue by Sophon Developer & Security Docs:** [https://heycue.io/developers](https://heycue.io/developers) · [https://heycue.io/security](https://heycue.io/security)
+- **Live Desktop Package Feeds:** [Sophon-LLC/homebrew-tap](https://github.com/Sophon-LLC/homebrew-tap) (macOS) · [Sophon-LLC/scoop-bucket](https://github.com/Sophon-LLC/scoop-bucket) (Windows)
+
+---
+
+## License & Independence Notice
+
+Licensed under the [MIT License](./LICENSE) (Copyright 2026 Sophon LLC).  
+Sophon LLC (Sheridan, WY), Cue Office (`cueoffice.ai`), and Cue by Sophon (`heycue.io`) are independent U.S. software products and are not affiliated with or endorsed by Apple, Microsoft, Anthropic, OpenAI, Cursor, GitHub, Google, Windsurf, or any other third-party product or vendor referenced in this repository.

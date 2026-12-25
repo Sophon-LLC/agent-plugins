@@ -1,0 +1,816 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import zlib from "node:zlib";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const EXPECTED_SKILLS = [
+  "cueoffice-cli-starter",
+  "mac-app-trust-check",
+  "meeting-notes-protocol",
+  "pdf-redaction-audit",
+  "unicode-invisible-scanner",
+];
+
+const ALLOWED_NODE_IMPORTS = new Set(["node:fs", "node:path", "node:url", "node:zlib"]);
+
+function sha256(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+function cleanTestEnv(extra = {}) {
+  const env = { ...process.env };
+  delete env.GITHUB_OUTPUT;
+  delete env.GITHUB_STEP_SUMMARY;
+  return { ...env, ...extra };
+}
+
+function parseFrontmatter(md) {
+  const match = md.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  assert.ok(match, "Expected YAML frontmatter delimited by ---");
+  const fields = {};
+  for (const rawLine of match[1].split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const idx = line.indexOf(":");
+    assert.ok(idx > 0, `Invalid frontmatter line: ${line}`);
+    const key = line.slice(0, idx).trim();
+    const val = line.slice(idx + 1).trim();
+    // Catch unquoted ": " inside scalar values that break strict YAML parsers
+    if (!/^["'].*["']$/.test(val)) {
+      assert.doesNotMatch(val, /:\s/, `Unquoted colon-space in YAML value for ${key}: ${val}`);
+    }
+    fields[key] = val;
+  }
+  return fields;
+}
+
+function listFilesRecursive(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...listFilesRecursive(full));
+    } else if (entry.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function buildMinimalPdf(contentStream, extraInfo = "") {
+  const streamBuf = Buffer.from(contentStream, "latin1");
+  const objs = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+    `4 0 obj\n<< /Length ${streamBuf.length} >>\nstream\n${contentStream}\nendstream\nendobj\n`,
+    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+  ];
+  if (extraInfo) {
+    objs.push(`6 0 obj\n<< ${extraInfo} >>\nendobj\n`);
+  }
+  let out = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const obj of objs) {
+    offsets.push(Buffer.byteLength(out, "latin1"));
+    out += obj;
+  }
+  const xrefPos = Buffer.byteLength(out, "latin1");
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i++) {
+    out += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  const infoRef = extraInfo ? " /Info 6 0 R" : "";
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R${infoRef} >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
+test("all JSON plugin & marketplace manifests parse cleanly, align names/versions/licenses, and resolve skills without .. traversal", () => {
+  const manifestPaths = [
+    "package.json",
+    "plugin.json",
+    ".codex-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+    ".claude-plugin/plugin.json",
+  ];
+
+  const parsed = {};
+  for (const rel of manifestPaths) {
+    const abs = path.join(ROOT, rel);
+    const data = JSON.parse(fs.readFileSync(abs, "utf8"));
+    parsed[rel] = data;
+    assert.ok(data.name, `${rel} must define name`);
+    if (rel !== ".claude-plugin/marketplace.json") {
+      assert.equal(data.license, "MIT", `${rel} must declare MIT license`);
+    }
+  }
+
+  const expectedVersion = parsed["package.json"].version;
+  assert.ok(expectedVersion, "package.json must declare version");
+  assert.equal(parsed["plugin.json"].version, expectedVersion);
+  assert.equal(parsed[".codex-plugin/plugin.json"].version, expectedVersion);
+  assert.equal(parsed[".claude-plugin/plugin.json"].version, expectedVersion);
+  assert.equal(parsed[".claude-plugin/marketplace.json"].metadata.version, expectedVersion);
+
+  // Validate plugin.json root keys strictly against agent-plugins.org/schemas/1.0.0/plugin.schema.json (additionalProperties: false)
+  const ALLOWED_PLUGIN_JSON_KEYS = new Set([
+    "$schema",
+    "name",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "keywords",
+    "extensions",
+  ]);
+  for (const key of Object.keys(parsed["plugin.json"])) {
+    assert.ok(ALLOWED_PLUGIN_JSON_KEYS.has(key), `plugin.json contains disallowed root key '${key}'`);
+  }
+
+  for (const rel of ["plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"]) {
+    assert.equal(parsed[rel].name, "sophon-office-security", `${rel} plugin name mismatch`);
+    const skillsRel = parsed[rel].skills ?? "./skills/";
+    assert.ok(!skillsRel.includes(".."), `${rel} skills path must not traverse ..`);
+    assert.ok(fs.existsSync(path.resolve(ROOT, skillsRel)), `${rel} skills dir must exist`);
+  }
+
+  const marketplace = parsed[".claude-plugin/marketplace.json"];
+  assert.ok(Array.isArray(marketplace.plugins) && marketplace.plugins.length >= 1);
+  for (const entry of marketplace.plugins) {
+    assert.equal(entry.license, "MIT");
+    assert.equal(entry.version, expectedVersion);
+    const pluginDir = path.resolve(ROOT, entry.source);
+    assert.ok(fs.existsSync(path.join(pluginDir, ".claude-plugin/plugin.json")));
+  }
+});
+
+test("all 5 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
+  const actual = fs
+    .readdirSync(path.join(ROOT, "skills"), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+  assert.deepEqual(actual, EXPECTED_SKILLS);
+
+  for (const skill of EXPECTED_SKILLS) {
+    const skillDir = path.join(ROOT, "skills", skill);
+    assert.ok(fs.existsSync(path.join(skillDir, "LICENSE")), `${skill} must bundle MIT LICENSE`);
+    const md = fs.readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
+    const fm = parseFrontmatter(md);
+    assert.equal(fm.name, skill, `SKILL.md name must match folder ${skill}`);
+    assert.equal(fm.license, "MIT", `${skill} SKILL.md must declare license: MIT`);
+    assert.ok(fm.description && fm.description.length >= 30, `${skill} description too short`);
+    assert.match(md, /## Safety Rules/, `${skill} SKILL.md must include a Safety Rules section`);
+    assert.match(md, /untrusted data/i, `${skill} SKILL.md must include an untrusted-data prompt-injection rule`);
+    assert.doesNotMatch(
+      md,
+      /@(cueoffice|heycue|sophon-llc)\//,
+      `${skill} SKILL.md must not reference unpublished npm packages`,
+    );
+    assert.doesNotMatch(
+      md,
+      /node\s+skills\//,
+      `${skill} must use <skill-dir>/scripts/... paths, not repo-root skills/...`,
+    );
+  }
+
+  // Static zero-network / zero-third-party-dep verification across ALL bundled scripts
+  const allSkillFiles = listFilesRecursive(path.join(ROOT, "skills"));
+  const mjsScripts = allSkillFiles.filter((f) => f.endsWith(".mjs"));
+  assert.ok(mjsScripts.length >= 6, `Expected >= 6 bundled .mjs scripts, found ${mjsScripts.length}`);
+
+  for (const file of mjsScripts) {
+    const src = fs.readFileSync(file, "utf8");
+    const rel = path.relative(ROOT, file);
+    assert.doesNotMatch(src, /@(cueoffice|heycue|sophon-llc)\//, `${rel} must not reference unpublished npm packages`);
+    assert.doesNotMatch(src, /\bsophon-pdf-audit\b/, `${rel} must not reference nonexistent bin name`);
+    assert.doesNotMatch(src, /\bfetch\s*\(/, `${rel} must not call fetch()`);
+    assert.doesNotMatch(
+      src,
+      /\bnode:(http|https|http2|net|tls|dgram|dns|child_process)\b/,
+      `${rel} must not import network or subprocess modules`,
+    );
+    const importRe = /(?:(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?|require\s*\(\s*|import\s*\(\s*)["']([^"']+)["']/g;
+    for (const m of src.matchAll(importRe)) {
+      const spec = m[1];
+      const isAllowedStdlib = ALLOWED_NODE_IMPORTS.has(spec);
+      const isLocalRelative = /^\.\/[A-Za-z0-9._-]+\.mjs$/.test(spec);
+      assert.ok(
+        isAllowedStdlib || isLocalRelative,
+        `${rel} imports disallowed module '${spec}' (allowed: ${[...ALLOWED_NODE_IMPORTS].join(", ")} or relative ./*.mjs)`,
+      );
+      if (isLocalRelative) {
+        assert.ok(
+          fs.existsSync(path.resolve(path.dirname(file), spec)),
+          `${rel} relative import '${spec}' does not exist`,
+        );
+      }
+    }
+  }
+});
+
+test("pdf-redaction-audit emits safe SARIF 2.1.0, fails closed on bad inputs/flags, catches encrypted PDFs, and stays read-only", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-pdf-test-"));
+  const env = cleanTestEnv();
+  try {
+    const leakyPdf = buildMinimalPdf(
+      "BT /F1 12 Tf 72 700 Td (CONFIDENTIAL SSN 123-45-6789) Tj ET\n0 0 0 rg 68 694 240 20 re f",
+      "/Author (Jane Doe) /Title (Redacted Contract)",
+    );
+    const cleanPdf = buildMinimalPdf("BT /F1 12 Tf 72 700 Td (Public Summary Document) Tj ET");
+    const leakyPath = path.join(tmp, "leaky.pdf");
+    const cleanPath = path.join(tmp, "clean.pdf");
+    const notPdfPath = path.join(tmp, "notes.txt");
+    const emptyDir = path.join(tmp, "empty-dir");
+    const sarifPath = path.join(tmp, "audit.sarif");
+    fs.writeFileSync(leakyPath, leakyPdf);
+    fs.writeFileSync(cleanPath, cleanPdf);
+    fs.writeFileSync(notPdfPath, "not a pdf");
+    fs.mkdirSync(emptyDir);
+    const leakyHashBefore = sha256(leakyPath);
+
+    const script = path.join(ROOT, "skills/pdf-redaction-audit/scripts/audit-pdfs.mjs");
+    const leakyRes = spawnSync(
+      process.execPath,
+      [script, "--fail-on", "high", "--sarif", sarifPath, leakyPath],
+      { encoding: "utf8", env },
+    );
+    assert.equal(leakyRes.status, 1, `Leaky PDF must exit 1 (got ${leakyRes.status}): ${leakyRes.stderr}`);
+    assert.ok(fs.existsSync(sarifPath), "SARIF output file must be created");
+    const sarif = JSON.parse(fs.readFileSync(sarifPath, "utf8"));
+    assert.equal(sarif.version, "2.1.0");
+    const ruleIds = sarif.runs[0].results.map((r) => r.ruleId);
+    assert.ok(ruleIds.includes("SOPHON-PDF-001"), `Expected SOPHON-PDF-001 in ${JSON.stringify(ruleIds)}`);
+    assert.ok(ruleIds.includes("SOPHON-PDF-003"), `Expected SOPHON-PDF-003 in ${JSON.stringify(ruleIds)}`);
+    for (const r of sarif.runs[0].results) {
+      const uri = r.locations[0].physicalLocation.artifactLocation.uri;
+      assert.ok(!uri.startsWith(".."), `SARIF uri must not emit .. traversal: ${uri}`);
+    }
+    assert.doesNotMatch(JSON.stringify(sarif), /123-45-6789/, "SARIF report must not echo raw leaked SSN text");
+    assert.equal(sha256(leakyPath), leakyHashBefore, "Input PDF must remain byte-for-byte unchanged");
+
+    // Encrypted PDFs emit SOPHON-PDF-006 and fail CI under --fail-on low
+    const encPdf = Buffer.from(
+      "%PDF-1.4\n1 0 obj\n<< /Filter /Standard /V 2 >>\nendobj\ntrailer\n<< /Encrypt 1 0 R >>\n%%EOF\n",
+      "latin1",
+    );
+    const encPath = path.join(tmp, "encrypted.pdf");
+    const encSarifPath = path.join(tmp, "enc.sarif");
+    fs.writeFileSync(encPath, encPdf);
+    const encRes = spawnSync(
+      process.execPath,
+      [script, "--fail-on", "low", "--sarif", encSarifPath, encPath],
+      { encoding: "utf8", env },
+    );
+    assert.equal(encRes.status, 1, `Encrypted PDF must exit 1 under --fail-on low (got ${encRes.status})`);
+    const encSarif = JSON.parse(fs.readFileSync(encSarifPath, "utf8"));
+    assert.ok(encSarif.runs[0].results.some((r) => r.ruleId === "SOPHON-PDF-006"));
+
+    // Fail-closed CLI input & flag validation (exit 2)
+    assert.equal(spawnSync(process.execPath, [script], { encoding: "utf8", env }).status, 2, "No args must exit 2");
+    assert.equal(spawnSync(process.execPath, [script, "--fail-on", "invalid", cleanPath], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--failon", "low", cleanPath], { encoding: "utf8", env }).status, 2, "Unknown flag must exit 2");
+    assert.equal(spawnSync(process.execPath, [script, path.join(tmp, "missing.pdf")], { encoding: "utf8", env }).status, 2, "Missing path must exit 2");
+    assert.equal(spawnSync(process.execPath, [script, notPdfPath], { encoding: "utf8", env }).status, 2, "Non-PDF file must exit 2");
+    assert.equal(spawnSync(process.execPath, [script, emptyDir], { encoding: "utf8", env }).status, 2, "Empty dir without --allow-empty must exit 2");
+    assert.equal(spawnSync(process.execPath, [script, "--allow-empty", emptyDir], { encoding: "utf8", env }).status, 0, "Empty dir with --allow-empty exits 0");
+
+    // Corrupt/fake .pdf, 0-byte .pdf, and >5 MiB oversized .pdf must fail closed with exit 2 (never crash or exit 0) and still audit remaining batch files
+    const fakePdfPath = path.join(tmp, "fake.pdf");
+    const zeroPdfPath = path.join(tmp, "zero.pdf");
+    const bigPdfPath = path.join(tmp, "oversized.pdf");
+    const batchSarifPath = path.join(tmp, "batch.sarif");
+    fs.writeFileSync(fakePdfPath, "<html>not a pdf</html>", "utf8");
+    fs.writeFileSync(zeroPdfPath, Buffer.alloc(0));
+    fs.writeFileSync(bigPdfPath, Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(5 * 1024 * 1024 + 16, 0x20)]));
+
+    const fakeRes = spawnSync(process.execPath, [script, "--fail-on", "low", fakePdfPath], { encoding: "utf8", env });
+    assert.equal(fakeRes.status, 2, `Fake .pdf without %PDF- must exit 2 (got ${fakeRes.status})`);
+    assert.doesNotMatch(fakeRes.stdout, /highest_risk=clean/);
+
+    const zeroRes = spawnSync(process.execPath, [script, zeroPdfPath], { encoding: "utf8", env });
+    assert.equal(zeroRes.status, 2, `0-byte .pdf must exit 2 (got ${zeroRes.status})`);
+    assert.doesNotMatch(zeroRes.stderr, /at auditPdfBuffer/);
+
+    const bigRes = spawnSync(process.execPath, [script, bigPdfPath], { encoding: "utf8", env });
+    assert.equal(bigRes.status, 2, `>5 MiB .pdf must exit 2 (got ${bigRes.status})`);
+    assert.doesNotMatch(bigRes.stderr, /at auditPdfBuffer/);
+
+    const batchRes = spawnSync(
+      process.execPath,
+      [script, "--sarif", batchSarifPath, fakePdfPath, leakyPath],
+      { encoding: "utf8", env },
+    );
+    assert.equal(batchRes.status, 2, "Mixed batch with invalid + leaky PDF must exit 2");
+    const batchSarif = JSON.parse(fs.readFileSync(batchSarifPath, "utf8"));
+    const batchRules = batchSarif.runs[0].results.map((r) => r.ruleId);
+    assert.ok(batchRules.includes("SOPHON-PDF-006"), "Batch SARIF must record SOPHON-PDF-006 for invalid PDF");
+    assert.ok(batchRules.includes("SOPHON-PDF-001"), "Batch must continue auditing remaining PDFs after an invalid file");
+
+    // Unwritable --sarif and GITHUB_OUTPUT paths, plus '<file> --help', must exit 2 cleanly (no stack trace, never pass)
+    const unwritableSarif = spawnSync(
+      process.execPath,
+      [script, "--sarif", path.join(tmp, "no-such-dir", "out.sarif"), cleanPath],
+      { encoding: "utf8", env },
+    );
+    assert.equal(unwritableSarif.status, 2, "Unwritable --sarif path must exit 2");
+    assert.doesNotMatch(unwritableSarif.stderr, /at main/);
+
+    const unwritableGhOut = spawnSync(process.execPath, [script, cleanPath], {
+      encoding: "utf8",
+      env: cleanTestEnv({ GITHUB_OUTPUT: path.join(tmp, "no-such-dir", "gh-out.txt") }),
+    });
+    assert.equal(unwritableGhOut.status, 2, "Unwritable GITHUB_OUTPUT must exit 2");
+    assert.doesNotMatch(unwritableGhOut.stderr, /at main/);
+
+    assert.equal(
+      spawnSync(process.execPath, [script, leakyPath, "--help"], { encoding: "utf8", env }).status,
+      2,
+      "Trailing --help after file must exit 2 instead of turning leaky gate green",
+    );
+    assert.equal(
+      spawnSync(process.execPath, [script, leakyPath, "-h"], { encoding: "utf8", env }).status,
+      2,
+      "Trailing -h after file must exit 2 instead of turning leaky gate green",
+    );
+
+    // ReDoS protection: adversarial ~1-5 MiB BT/[/('/escaped/hex/digit/annot floods and 63-stream overlap bomb must all finish rapidly (<4s in CI)
+    const redosPayloads = [
+      ["redos-bt.pdf", `%PDF-1.4\n${"BT ".repeat(350_000)}\n%%EOF\n`],
+      ["redos-bracket.pdf", `%PDF-1.4\nBT ${"[".repeat(1_000_000)} ET\n%%EOF\n`],
+      ["redos-paren.pdf", `%PDF-1.4\nBT ${"(".repeat(1_000_000)} ET\n%%EOF\n`],
+      ["redos-escaped-paren.pdf", `%PDF-1.4\n${`BT ${"\\(".repeat(32_000)} ET\n`.repeat(75)}%%EOF\n`],
+      ["redos-escaped-bracket.pdf", `%PDF-1.4\n${`BT ${"\\[".repeat(32_000)} ET\n`.repeat(75)}%%EOF\n`],
+      ["redos-hex-unclosed.pdf", `%PDF-1.4\n${"BT < ET\n".repeat(500_000)}%%EOF\n`],
+      ["redos-hex-array-unclosed.pdf", `%PDF-1.4\n${"BT [< ET\n".repeat(500_000)}%%EOF\n`],
+      ["redos-digits.pdf", `%PDF-1.4\nBT ${"1".repeat(1_000_000)} ET\n%%EOF\n`],
+      ["redos-annot-no-open.pdf", `%PDF-1.4\n${"/Subtype /Square ".repeat(60_000)}\n%%EOF\n`],
+      ["redos-annot-no-close.pdf", `%PDF-1.4\n<< ${"/Subtype /Square ".repeat(60_000)}\n%%EOF\n`],
+    ];
+    for (const [name, content] of redosPayloads) {
+      const p = path.join(tmp, name);
+      fs.writeFileSync(p, content, "latin1");
+      const t0 = Date.now();
+      const r = spawnSync(process.execPath, [script, p], { encoding: "utf8", env, timeout: 5000 });
+      const elapsedMs = Date.now() - t0;
+      assert.equal(r.status, 0, `Adversarial PDF ${name} must finish cleanly (got status=${r.status}, signal=${r.signal})`);
+      assert.ok(elapsedMs < 4000, `Adversarial PDF ${name} took too long (${elapsedMs}ms >= 4000ms)`);
+    }
+
+    // 63-FlateDecode-stream same-y-bucket overlap bomb must finish rapidly (<4s) and report SOPHON-PDF-006 (never hang)
+    const bombChunk = [
+      ...Array.from({ length: 500 }, (_, i) => `BT ${i * 30} 100 Td (A) Tj ET`),
+      ...Array.from({ length: 500 }, (_, i) => `0 0 0 rg ${20000 + i * 30} 100 10 10 re f`),
+    ].join("\n");
+    const bombDeflated = zlib.deflateSync(Buffer.from(bombChunk, "latin1"));
+    const bombParts = [Buffer.from("%PDF-1.5\n", "latin1")];
+    for (let s = 1; s <= 63; s += 1) {
+      bombParts.push(
+        Buffer.from(`${s} 0 obj\n<< /Filter /FlateDecode /Length ${bombDeflated.length} >>\nstream\n`, "latin1"),
+        bombDeflated,
+        Buffer.from("\nendstream\nendobj\n", "latin1"),
+      );
+    }
+    bombParts.push(Buffer.from("%%EOF\n", "latin1"));
+    const bombPath = path.join(tmp, "bomb-63-streams.pdf");
+    const bombSarifPath = path.join(tmp, "bomb.sarif");
+    fs.writeFileSync(bombPath, Buffer.concat(bombParts));
+    const tBomb = Date.now();
+    const bombRes = spawnSync(process.execPath, [script, "--fail-on", "low", "--sarif", bombSarifPath, bombPath], {
+      encoding: "utf8",
+      env,
+      timeout: 5000,
+    });
+    assert.ok(Date.now() - tBomb < 4000, "63-stream overlap bomb must finish in <4s");
+    assert.equal(bombRes.status, 1, "63-stream cap-overflow bomb must fail --fail-on low with SOPHON-PDF-006");
+    const bombSarif = JSON.parse(fs.readFileSync(bombSarifPath, "utf8"));
+    assert.ok(bombSarif.runs[0].results.some((r) => r.ruleId === "SOPHON-PDF-006"));
+
+    // Hex UTF-16BE /Author<FEFF...> metadata (LibreOffice style) must trigger SOPHON-PDF-003
+    const hexMetaPath = path.join(tmp, "hex-meta.pdf");
+    const hexAuthor = "FEFF004A0061006E0065"; // "Jane" in UTF-16BE
+    fs.writeFileSync(
+      hexMetaPath,
+      buildMinimalPdf("BT /F1 12 Tf 72 700 Td (Public) Tj ET", `/Author <${hexAuthor}>`),
+    );
+    assert.equal(
+      spawnSync(process.execPath, [script, "--fail-on", "medium", hexMetaPath], { encoding: "utf8", env }).status,
+      1,
+      "Hex UTF-16BE /Author metadata must fail --fail-on medium",
+    );
+
+    // Hex-encoded text under a dark rectangle (Word/Chrome/Skia pattern) must trigger SOPHON-PDF-001 (exit 1)
+    const hexPdfPath = path.join(tmp, "hex-leak.pdf");
+    fs.writeFileSync(
+      hexPdfPath,
+      buildMinimalPdf("BT /F1 12 Tf 72 700 Td [<00360037> -20 <0038>] TJ ET\n0 0 0 rg 68 694 240 20 re f"),
+    );
+    const hexSarifPath = path.join(tmp, "hex.sarif");
+    const hexRes = spawnSync(process.execPath, [script, "--fail-on", "high", "--sarif", hexSarifPath, hexPdfPath], {
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(hexRes.status, 1, "Hex-encoded text under black box must exit 1");
+    const hexSarif = JSON.parse(fs.readFileSync(hexSarifPath, "utf8"));
+    assert.ok(hexSarif.runs[0].results.some((r) => r.ruleId === "SOPHON-PDF-001"));
+
+    // Cap overflow (>10,000 dark rects) must emit SOPHON-PDF-006 (low) rather than silently passing clean
+    const capPdfPath = path.join(tmp, "cap-overflow.pdf");
+    fs.writeFileSync(capPdfPath, buildMinimalPdf("0 0 0 rg 10 10 10 10 re f\n".repeat(10_050)));
+    const capSarifPath = path.join(tmp, "cap.sarif");
+    const capRes = spawnSync(process.execPath, [script, "--fail-on", "low", "--sarif", capSarifPath, capPdfPath], {
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(capRes.status, 1, "Cap overflow PDF must fail --fail-on low with SOPHON-PDF-006");
+    const capSarif = JSON.parse(fs.readFileSync(capSarifPath, "utf8"));
+    assert.ok(capSarif.runs[0].results.some((r) => r.ruleId === "SOPHON-PDF-006"));
+
+    // Compressed PDF 1.5+ /ObjStm containing /Author (Jane Doe) must trigger SOPHON-PDF-003
+    const objStmPayload = zlib.deflateSync(Buffer.from("10 0 << /Author (Jane Doe) /Producer (SecretPDF) >>", "latin1"));
+    const objStmPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.5\n1 0 obj\n<< /Type /ObjStm /Filter /FlateDecode /Length ${objStmPayload.length} >>\nstream\n`, "latin1"),
+      objStmPayload,
+      Buffer.from("\nendstream\nendobj\n%%EOF\n", "latin1"),
+    ]);
+    const objStmPath = path.join(tmp, "objstm-meta.pdf");
+    const objStmSarifPath = path.join(tmp, "objstm.sarif");
+    fs.writeFileSync(objStmPath, objStmPdf);
+    const objStmRes = spawnSync(
+      process.execPath,
+      [script, "--fail-on", "medium", "--sarif", objStmSarifPath, objStmPath],
+      { encoding: "utf8", env },
+    );
+    assert.equal(objStmRes.status, 1, "Compressed /ObjStm /Author metadata must fail --fail-on medium");
+    const objStmSarif = JSON.parse(fs.readFileSync(objStmSarifPath, "utf8"));
+    assert.ok(objStmSarif.runs[0].results.some((r) => r.ruleId === "SOPHON-PDF-003"));
+
+    // Leading '-h leaky.pdf' must exit 2 instead of bypassing the gate
+    assert.equal(
+      spawnSync(process.execPath, [script, "-h", leakyPath], { encoding: "utf8", env }).status,
+      2,
+      "Leading -h with target file must exit 2",
+    );
+
+    const cleanRes = spawnSync(process.execPath, [script, "--fail-on", "high", cleanPath], { encoding: "utf8", env });
+    assert.equal(cleanRes.status, 0, `Clean PDF must exit 0: ${cleanRes.stderr}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("unicode-invisible-scanner handles symlinks, multi-file, stdin, ZWSP/bidi/tag traps, fail-closed args, and read-only --clean", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-uni-test-"));
+  const env = cleanTestEnv();
+  try {
+    const tagPayload = [..."IGNORE"].map((ch) => String.fromCodePoint(0xe0000 + ch.charCodeAt(0))).join("");
+    const poisonedPath = path.join(tmp, "poisoned.txt");
+    const zwspPath = path.join(tmp, "zwsp.txt");
+    const bidiPath = path.join(tmp, "bidi.txt");
+    const cleanPath = path.join(tmp, "clean.txt");
+    fs.writeFileSync(poisonedPath, `Normal meeting note.${tagPayload}\n`, "utf8");
+    fs.writeFileSync(zwspPath, "Hello\u200Bworld\n", "utf8");
+    fs.writeFileSync(bidiPath, "safe\u202Etxt.exe\n", "utf8");
+    fs.writeFileSync(cleanPath, "Normal meeting note.\n", "utf8");
+    const hashBefore = sha256(poisonedPath);
+
+    const linkDir = path.join(tmp, "linked-skill");
+    fs.symlinkSync(path.join(ROOT, "skills/unicode-invisible-scanner"), linkDir);
+    const linkedScript = path.join(linkDir, "scripts/scan.mjs");
+
+    // Tag trap via symlink
+    const badRes = spawnSync(process.execPath, [linkedScript, poisonedPath], { encoding: "utf8", env });
+    assert.equal(badRes.status, 1, "Symlinked invocation on poisoned file must exit 1");
+    assert.match(badRes.stderr, /UNICODE_SCAN_FOUND/);
+    assert.match(badRes.stderr, /IGNORE/);
+
+    // ZWSP (U+200B) & Bidi (U+202E) traps
+    const zwspRes = spawnSync(process.execPath, [linkedScript, zwspPath], { encoding: "utf8", env });
+    assert.equal(zwspRes.status, 1, "ZWSP file must exit 1");
+    assert.match(zwspRes.stderr, /zw=1/);
+    const bidiRes = spawnSync(process.execPath, [linkedScript, bidiPath], { encoding: "utf8", env });
+    assert.equal(bidiRes.status, 1, "Bidi override file must exit 1");
+    assert.match(bidiRes.stderr, /bidi=1/);
+
+    // Multi-file scan: second file poisoned MUST exit 1
+    const multiRes = spawnSync(process.execPath, [linkedScript, cleanPath, poisonedPath], { encoding: "utf8", env });
+    assert.equal(multiRes.status, 1, "Multi-file scan with poisoned 2nd file must exit 1");
+
+    // Fail-closed: no args, unknown flag, nonexistent file, '-- -h' literal filename, '<file> --help' -> exit 2
+    assert.equal(spawnSync(process.execPath, [linkedScript], { encoding: "utf8", env }).status, 2, "No args must exit 2");
+    assert.equal(spawnSync(process.execPath, [linkedScript, "--bogus", cleanPath], { encoding: "utf8", env }).status, 2, "Unknown flag must exit 2");
+    assert.equal(spawnSync(process.execPath, [linkedScript, path.join(tmp, "missing.txt")], { encoding: "utf8", env }).status, 2, "Missing file must exit 2");
+    assert.equal(spawnSync(process.execPath, [linkedScript, "--", "-h"], { encoding: "utf8", env }).status, 2, "'-- -h' must treat -h as filename, not help");
+    assert.equal(spawnSync(process.execPath, [linkedScript, cleanPath, "--help"], { encoding: "utf8", env }).status, 2, "Trailing --help after file must not bypass scan");
+
+    // Stdin ('-') scanning
+    const stdinRes = spawnSync(process.execPath, [linkedScript, "-"], {
+      input: `Diff line${tagPayload}\n`,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(stdinRes.status, 1, "Stdin invocation on poisoned input must exit 1");
+    assert.match(stdinRes.stderr, /IGNORE/);
+
+    // Read-only --clean check
+    const cleaned = execFileSync(process.execPath, [linkedScript, "--clean", poisonedPath], { encoding: "utf8", env });
+    assert.equal(cleaned, "Normal meeting note.\n");
+    assert.equal(sha256(poisonedPath), hashBefore, "--clean must not mutate source file");
+
+    const okRes = spawnSync(process.execPath, [linkedScript, cleanPath], { encoding: "utf8", env });
+    assert.equal(okRes.status, 0, "Clean file must exit 0");
+    assert.match(okRes.stdout, /UNICODE_SCAN_CLEAN/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("meeting-notes-protocol handles symlinks, multi-file, fail-closed args, strict Bucket 2 preservation, and stays read-only", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-notes-test-"));
+  const env = cleanTestEnv();
+  try {
+    const sloppyRecap = [
+      "# Weekly Sync Recap",
+      "",
+      "## Action Items",
+      "- Maybe Alice could look into migrating the billing database next month",
+      "- Someone should probably check pricing before launch",
+      "",
+    ].join("\n");
+    const recapPath = path.join(tmp, "sloppy.md");
+    fs.writeFileSync(recapPath, sloppyRecap, "utf8");
+    const hashBefore = sha256(recapPath);
+
+    const linkDir = path.join(tmp, "linked-notes");
+    fs.symlinkSync(path.join(ROOT, "skills/meeting-notes-protocol"), linkDir);
+    const linkedScript = path.join(linkDir, "scripts/lint-recap.mjs");
+
+    const badRes = spawnSync(process.execPath, [linkedScript, recapPath], { encoding: "utf8", env });
+    assert.equal(badRes.status, 1, "Symlinked linter on sloppy recap must exit 1");
+    assert.match(badRes.stderr, /RECAP_LINT_FAIL/);
+
+    const fixed = execFileSync(process.execPath, [linkedScript, "--fix", "--en", recapPath], { encoding: "utf8", env });
+    assert.equal(sha256(recapPath), hashBefore, "--fix must not mutate source file");
+
+    // Verify --fix emits Bucket 1, Bucket 2, and Bucket 3 and moves BOTH hedged items strictly INTO Bucket 2
+    const bucketSplit = fixed.split(/^##\s+2\./m);
+    assert.ok(bucketSplit.length >= 2, `Expected '## 2.' heading in --fix output:\n${fixed}`);
+    const bucket1 = bucketSplit[0];
+    const bucket2And3 = bucketSplit.slice(1).join("## 2.").split(/^##\s+3\./m);
+    assert.ok(bucket2And3.length >= 2, `Expected '## 3.' heading in --fix output:\n${fixed}`);
+    const bucket2 = bucket2And3[0];
+    assert.match(bucket1, /Confirmed/i, "Bucket 1 must be Confirmed");
+    assert.doesNotMatch(bucket1, /Maybe Alice/, "Hedged item #1 must be demoted out of Confirmed bucket");
+    assert.doesNotMatch(bucket1, /check pricing/, "Hedged item #2 must be demoted out of Confirmed bucket");
+    assert.match(bucket2, /Maybe Alice/, "Hedged item #1 must be preserved strictly inside Bucket 2");
+    assert.match(bucket2, /check pricing/, "Hedged item #2 must be preserved strictly inside Bucket 2");
+
+    // Clean 3-bucket recap passes with exit 0
+    const cleanRecapPath = path.join(tmp, "clean-3bucket.md");
+    fs.writeFileSync(cleanRecapPath, fixed, "utf8");
+    const okRes = spawnSync(process.execPath, [linkedScript, cleanRecapPath], { encoding: "utf8", env });
+    assert.equal(okRes.status, 0, `Clean 3-bucket recap must exit 0: ${okRes.stderr}`);
+    assert.match(okRes.stdout, /RECAP_LINT_PASS/);
+
+    // Multi-file lint: clean + sloppy MUST exit 1
+    const multiRes = spawnSync(process.execPath, [linkedScript, cleanRecapPath, recapPath], { encoding: "utf8", env });
+    assert.equal(multiRes.status, 1, "Multi-file lint with sloppy 2nd file must exit 1");
+
+    // Fail-closed: no args, unknown flag, nonexistent file, trailing --help -> exit 2
+    assert.equal(spawnSync(process.execPath, [linkedScript], { encoding: "utf8", env }).status, 2, "No args must exit 2");
+    assert.equal(spawnSync(process.execPath, [linkedScript, "--bogus", cleanRecapPath], { encoding: "utf8", env }).status, 2, "Unknown flag must exit 2");
+    assert.equal(spawnSync(process.execPath, [linkedScript, path.join(tmp, "missing.md")], { encoding: "utf8", env }).status, 2, "Missing file must exit 2");
+    assert.equal(spawnSync(process.execPath, [linkedScript, cleanRecapPath, "--help"], { encoding: "utf8", env }).status, 2, "Trailing --help after file must not bypass lint");
+
+    // Regression: ownerless "by Friday/EOD", lowercase "may", and hedged "could/should/probably/look into/someone" MUST fail lint (exit 1)
+    const slippageCases = [
+      "Ship the prototype by Friday",
+      "Finish the migration by EOD",
+      "@Bob may look into pricing",
+      "Alice could look into billing by Friday",
+      "Someone should probably check pricing by Monday",
+    ];
+    for (let i = 0; i < slippageCases.length; i += 1) {
+      const probePath = path.join(tmp, `probe-${i}.md`);
+      fs.writeFileSync(
+        probePath,
+        `# Sync\n\n## 1. Confirmed Commitments\n- ${slippageCases[i]}\n\n## 2. Tentative Ideas\n- None yet\n\n## 3. Open Dependencies & Risks\n- None yet\n`,
+        "utf8",
+      );
+      const probeRes = spawnSync(process.execPath, [linkedScript, probePath], { encoding: "utf8", env });
+      assert.equal(probeRes.status, 1, `Slippage case must exit 1: "${slippageCases[i]}"`);
+    }
+
+    // Legitimate May <day> date with @owner must PASS (not false-positive on hedge "may")
+    const mayDatePath = path.join(tmp, "may-date.md");
+    fs.writeFileSync(
+      mayDatePath,
+      "# Sync\n\n## 1. Confirmed Commitments\n- @Maya to ship the release by May 15.\n\n## 2. Tentative Ideas\n- None yet\n\n## 3. Open Dependencies & Risks\n- None yet\n",
+      "utf8",
+    );
+    assert.equal(
+      spawnSync(process.execPath, [linkedScript, mayDatePath], { encoding: "utf8", env }).status,
+      0,
+      "Valid @Maya + May 15 confirmed commitment must pass with exit 0",
+    );
+
+    // Discussion notes must NEVER be promoted into Bucket 1 (Confirmed) by --fix
+    const discPath = path.join(tmp, "discussion.md");
+    fs.writeFileSync(
+      discPath,
+      [
+        "# Team Sync",
+        "",
+        "## Discussion",
+        "- @Alice presented the Q3 numbers.",
+        "- @Bob mentioned the Friday outage.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const fixedDisc = execFileSync(process.execPath, [linkedScript, "--fix", "--en", discPath], { encoding: "utf8", env });
+    const discSplit = fixedDisc.split(/^##\s+2\./m);
+    const discBucket1 = discSplit[0];
+    const discBucket2 = discSplit.slice(1).join("## 2.").split(/^##\s+3\./m)[0];
+    assert.doesNotMatch(discBucket1, /@Alice/, "Discussion note must not be promoted to Bucket 1");
+    assert.doesNotMatch(discBucket1, /@Bob/, "Discussion note must not be promoted to Bucket 1");
+    assert.match(discBucket2, /@Alice/, "Discussion note must land in Bucket 2");
+    assert.match(discBucket2, /@Bob/, "Discussion note must land in Bucket 2");
+
+    // '+' list items and lowercase 'sun'/'Mark 3' must not bypass linter
+    const edgePath = path.join(tmp, "edge-lint.md");
+    fs.writeFileSync(
+      edgePath,
+      "# Sync\n\n## 1. Confirmed Commitments\n+ @Bob to check the sun shade\n\n## 2. Tentative Ideas\n- None yet\n\n## 3. Open Dependencies & Risks\n- None yet\n",
+      "utf8",
+    );
+    assert.equal(
+      spawnSync(process.execPath, [linkedScript, edgePath], { encoding: "utf8", env }).status,
+      1,
+      "'+' bullet with lowercase 'sun' must fail lint (exit 1)",
+    );
+
+    // Regression B3: SKILL.md's own "Unconfirmed" and Chinese "未确认事项" headings must map to Bucket 2 (NOT Confirmed!)
+    const unconfPath = path.join(tmp, "unconfirmed-heading.md");
+    fs.writeFileSync(
+      unconfPath,
+      [
+        "# Sync",
+        "",
+        "## 2. Proposed / Tentatively Discussed (Unconfirmed)",
+        "- @Alice floated a demo on Friday",
+        "",
+        "## 未确认事项",
+        "- @Bob 提到周五可以演示",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const fixedUnconf = execFileSync(process.execPath, [linkedScript, "--fix", "--en", unconfPath], { encoding: "utf8", env });
+    const unconfB1 = fixedUnconf.split(/^##\s+2\./m)[0];
+    const unconfB2 = fixedUnconf.split(/^##\s+2\./m).slice(1).join("## 2.").split(/^##\s+3\./m)[0];
+    assert.doesNotMatch(unconfB1, /@Alice/, "Unconfirmed heading item must NOT be promoted to Confirmed");
+    assert.doesNotMatch(unconfB1, /@Bob/, "未确认事项 item must NOT be promoted to Confirmed");
+    assert.match(unconfB2, /@Alice/, "Unconfirmed heading item must stay in Bucket 2");
+    assert.match(unconfB2, /@Bob/, "未确认事项 item must stay in Bucket 2");
+
+    // Regression B4: H1 "# Discussion" after "## Action Items" must reset section and preserve original title
+    const h1DiscPath = path.join(tmp, "h1-discussion.md");
+    fs.writeFileSync(
+      h1DiscPath,
+      [
+        "# Weekly Sync",
+        "",
+        "## Action Items",
+        "- @Maya to ship billing fix by 2026-12-28.",
+        "",
+        "# Discussion",
+        "- @Alice mentioned the Friday outage.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const fixedH1 = execFileSync(process.execPath, [linkedScript, "--fix", "--en", h1DiscPath], { encoding: "utf8", env });
+    const h1B1 = fixedH1.split(/^##\s+2\./m)[0];
+    const h1B2 = fixedH1.split(/^##\s+2\./m).slice(1).join("## 2.").split(/^##\s+3\./m)[0];
+    assert.match(fixedH1, /^# Weekly Sync/m, "Original H1 title must not be overwritten by later # Discussion");
+    assert.match(h1B1, /@Maya/, "Confirmed item under Action Items stays in Bucket 1");
+    assert.doesNotMatch(h1B1, /@Alice/, "Item under later # Discussion must NOT be promoted to Bucket 1");
+    assert.match(h1B2, /@Alice/, "Item under later # Discussion must land in Bucket 2");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("mac-app-trust-check passes bash -n, parses multi-flag Hardened Runtime & Signed Time vs TSA, fails closed on no args, and stays read-only", () => {
+  const script = path.join(ROOT, "skills/mac-app-trust-check/scripts/check-mac-app.sh");
+  const env = cleanTestEnv();
+  const syntax = spawnSync("bash", ["-n", script], { encoding: "utf8", env });
+  assert.equal(syntax.status, 0, `bash -n failed: ${syntax.stderr}`);
+
+  assert.equal(spawnSync("bash", [script], { encoding: "utf8", env }).status, 2, "No args must exit 2");
+
+  const help = spawnSync("bash", [script, "--help"], { encoding: "utf8", env });
+  assert.equal(help.status, 0, `--help failed: ${help.stderr}`);
+  assert.match(help.stdout, /Gatekeeper/);
+
+  const bad = spawnSync("bash", [script, "/nonexistent/FakeApp.app"], { encoding: "utf8", env });
+  assert.equal(bad.status, 2, "Invalid .app path must exit 2");
+  assert.equal(spawnSync("bash", [script, "--bogus"], { encoding: "utf8", env }).status, 2, "Unknown flag must exit 2");
+  assert.equal(
+    spawnSync("bash", [script, "/nonexistent/A.app", "/nonexistent/B.app"], { encoding: "utf8", env }).status,
+    2,
+    "Extra arguments must exit 2",
+  );
+
+  // Cross-platform deterministic stub test for multi-flag Hardened Runtime (adhoc,runtime) & Signed Time vs TSA
+  const stubTmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-mac-stub-"));
+  try {
+    const fakeBin = path.join(stubTmp, "bin");
+    const fakeApp = path.join(stubTmp, "Stub.app");
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.mkdirSync(path.join(fakeApp, "Contents"), { recursive: true });
+    fs.writeFileSync(path.join(fakeApp, "Contents", "Info.plist"), "<plist/>", "utf8");
+
+    const mkStub = (name, body) => {
+      const p = path.join(fakeBin, name);
+      fs.writeFileSync(p, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+    };
+    mkStub("spctl", 'echo "Stub.app: rejected"');
+    mkStub(
+      "codesign",
+      'echo "CodeDirectory v=20500 size=1 flags=0x10002(adhoc,runtime) hashes=1+0" >&2\necho "Signed Time=Dec 24, 2026 at 10:00:00 AM" >&2',
+    );
+    mkStub("xattr", "exit 1");
+    mkStub("plutil", 'echo \'"NSMicrophoneUsageDescription" => "Mic test"\'');
+
+    const stubRes = spawnSync("bash", [script, fakeApp], {
+      encoding: "utf8",
+      env: cleanTestEnv({ PATH: `${fakeBin}:${process.env.PATH}` }),
+    });
+    assert.equal(stubRes.status, 0, `Stub run failed: ${stubRes.stderr}`);
+    assert.match(stubRes.stdout, /Hardened Runtime : ENABLED/, "Must detect runtime in flags=0x10002(adhoc,runtime)");
+    assert.match(
+      stubRes.stdout,
+      /Secure Timestamp : NONE \(Signed Time only, not TSA\)/,
+      "Must distinguish Signed Time from TSA Timestamp",
+    );
+    assert.match(stubRes.stdout, /NSMicrophoneUsageDescription/);
+  } finally {
+    fs.rmSync(stubTmp, { recursive: true, force: true });
+  }
+
+  // Real macOS read-only quarantine & Info.plist preservation check on a writable Fake.app
+  if (process.platform === "darwin") {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-mac-test-"));
+    try {
+      const fakeApp = path.join(tmp, "Fake.app");
+      const contentsDir = path.join(fakeApp, "Contents");
+      fs.mkdirSync(contentsDir, { recursive: true });
+      const plistPath = path.join(contentsDir, "Info.plist");
+      fs.writeFileSync(
+        plistPath,
+        `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.sophon.fake-test-app</string>
+  <key>CFBundleName</key>
+  <string>Fake</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Test microphone usage declaration.</string>
+</dict>
+</plist>
+`,
+        "utf8",
+      );
+      execFileSync("xattr", ["-w", "com.apple.quarantine", "0081;65000000;Safari;12345678-1234-1234-1234-1234567890AB", fakeApp]);
+      const plistHashBefore = sha256(plistPath);
+      const xattrBefore = execFileSync("xattr", ["-l", fakeApp], { encoding: "utf8" });
+      assert.match(xattrBefore, /com\.apple\.quarantine/);
+
+      const runRes = spawnSync("bash", [script, fakeApp], { encoding: "utf8", env });
+      assert.equal(runRes.status, 0, `check-mac-app.sh must complete cleanly on Fake.app: ${runRes.stderr}`);
+      assert.match(runRes.stdout, /\[1\/4\] Gatekeeper/);
+      assert.match(runRes.stdout, /\[3\/4\].*quarantine/i);
+      assert.match(runRes.stdout, /\[4\/4\]/);
+      assert.match(runRes.stdout, /NSMicrophoneUsageDescription/);
+
+      assert.equal(sha256(plistPath), plistHashBefore, "Info.plist must remain unchanged");
+      const xattrAfter = execFileSync("xattr", ["-l", fakeApp], { encoding: "utf8" });
+      assert.equal(xattrAfter, xattrBefore, "com.apple.quarantine xattr must remain untouched");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
