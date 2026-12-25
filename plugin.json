@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sophon-office-security",
-  "version": "1.2.0",
-  "description": "Six zero-dependency, read-only local MIT security/context/hygiene Agent Skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, Progressive OOXML Context L0/L1/L2 extractor, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
+  "version": "1.3.0",
+  "description": "Seven zero-dependency, read-only local MIT security/context/diff/hygiene Agent Skills (offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, Progressive OOXML Context L0/L1/L2 extractor, L3 Semantic OOXML Diff engine, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
   "author": {
     "name": "Sophon LLC",
     "email": "feedback@sophoninc.com",
@@ -28,8 +28,8 @@
     "com.openai": {
       "interface": {
         "displayName": "Sophon Office & Security Skills",
-        "shortDescription": "Offline PDF redaction & OOXML leak audit, Progressive OOXML Context (L0/L1/L2), Unicode scanner, meeting notes linter, macOS preflight & Cue Office CLI",
-        "longDescription": "Six read-only, zero-dependency MIT security, progressive context, and hygiene skills (PDF redaction audit, OOXML DOCX/XLSX/PPTX macro/DDE/beacon/tracked-change leak audit, token-budgeted Progressive OOXML Context L0/L1/L2 extractor, invisible Unicode scanner, meeting notes linter, macOS app trust preflight) plus a Cue Office Desktop CLI workflow skill (supports plan-gated document writes via cueoffice --ops). This plugin repository is MIT-licensed; the separate Cue Office Desktop app is governed by cueoffice.ai/terms.",
+        "shortDescription": "Offline PDF/OOXML security audit, Progressive OOXML Context (L0-L2), L3 Semantic Diff, Unicode scanner, meeting linter, macOS preflight & Cue Office CLI",
+        "longDescription": "Seven read-only, zero-dependency MIT security, progressive context, semantic diff, and hygiene skills (PDF redaction audit, OOXML DOCX/XLSX/PPTX macro/DDE/beacon/tracked-change leak audit, token-budgeted Progressive OOXML Context L0/L1/L2 extractor, L3 Semantic OOXML Diff with Excel formula-override & security_delta detection, invisible Unicode scanner, meeting notes linter, macOS app trust preflight) plus a Cue Office Desktop CLI workflow skill (supports plan-gated document writes via cueoffice --ops). This plugin repository is MIT-licensed; the separate Cue Office Desktop app is governed by cueoffice.ai/terms.",
         "developerName": "Sophon LLC",
         "category": "Security",
         "capabilities": [

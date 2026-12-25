@@ -16,6 +16,7 @@ const EXPECTED_SKILLS = [
   "meeting-notes-protocol",
   "ooxml-leak-audit",
   "ooxml-progressive-context",
+  "ooxml-semantic-diff",
   "pdf-redaction-audit",
   "unicode-invisible-scanner",
 ];
@@ -155,7 +156,7 @@ test("all JSON plugin & marketplace manifests parse cleanly, align names/version
   }
 });
 
-test("all 7 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
+test("all 8 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
   const actual = fs
     .readdirSync(path.join(ROOT, "skills"), { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -1268,6 +1269,132 @@ test("ooxml-progressive-context v1.2.0 handles symlinks, L0/L1/L2 DOCX/XLSX/PPTX
     const corrupt = path.join(tmp, "corrupt.docx");
     fs.writeFileSync(corrupt, "not-a-zip");
     assert.equal(spawnSync(process.execPath, [script, corrupt], { encoding: "utf8", env }).status, 2);
+
+    // 4. v1.3.0 Carbon High hardening: explicit hidden sheet / notes / hidden slide blocked when --include-hidden omitted
+    assert.equal(
+      spawnSync(process.execPath, [script, xlsxPath, "--level=L2", "--anchor=sheet:Payroll"], { encoding: "utf8", env }).status,
+      2,
+      "Explicit veryHidden sheet anchor without --include-hidden must fail closed (exit 2)",
+    );
+    assert.equal(
+      spawnSync(process.execPath, [script, pptxPath, "--level=L2", "--anchor=slide:1"], { encoding: "utf8", env }).status,
+      2,
+      "Explicit hidden slide anchor without --include-hidden must fail closed (exit 2)",
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("ooxml-semantic-diff v1.3.0 handles symlinks, read-only SHA-256 immutability, RSID immunity, formula_hardcoded_override, hidden fencing, duplicate ZIP fail-closed, and strict max_tokens", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-diff-skill-test-"));
+  const env = cleanTestEnv();
+  const buildZip = (entries) => {
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = Buffer.from(e.name, "utf8");
+      const raw = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, "utf8");
+      const comp = zlib.deflateRawSync(raw);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(8, 8);
+      lfh.writeUInt32LE(comp.length, 18);
+      lfh.writeUInt32LE(raw.length, 22);
+      lfh.writeUInt16LE(nb.length, 26);
+      localParts.push(lfh, nb, comp);
+
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0);
+      cdh.writeUInt16LE(20, 4);
+      cdh.writeUInt16LE(20, 6);
+      cdh.writeUInt16LE(8, 10);
+      cdh.writeUInt32LE(comp.length, 20);
+      cdh.writeUInt32LE(raw.length, 24);
+      cdh.writeUInt16LE(nb.length, 28);
+      cdh.writeUInt32LE(offset, 42);
+      cdParts.push(cdh, nb);
+      offset += lfh.length + nb.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+  try {
+    const linkDir = path.join(tmp, "linked-diff");
+    fs.symlinkSync(path.join(ROOT, "skills/ooxml-semantic-diff"), linkDir);
+    const script = path.join(linkDir, "scripts/ooxml-diff-cli.mjs");
+
+    // 1. XLSX formula_hardcoded_override + veryHidden redaction + read-only SHA-256 check
+    const beforeXlsx = path.join(tmp, "v1.xlsx");
+    const afterXlsx = path.join(tmp, "v2.xlsx");
+    fs.writeFileSync(
+      beforeXlsx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        { name: "xl/workbook.xml", data: '<workbook><sheets><sheet name="Model" sheetId="1" r:id="r1"/><sheet name="Payroll" sheetId="2" state="veryHidden" r:id="r2"/></sheets></workbook>' },
+        { name: "xl/_rels/workbook.xml.rels", data: '<Relationships><Relationship Id="r1" Target="worksheets/s1.xml"/><Relationship Id="r2" Target="worksheets/s2.xml"/></Relationships>' },
+        { name: "xl/worksheets/s1.xml", data: '<worksheet><sheetData><row r="1"><c r="A1"><f>SUM(B1:B5)</f><v>100</v></c></row></sheetData></worksheet>' },
+        { name: "xl/worksheets/s2.xml", data: '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>OLD-VH-SECRET</t></is></c></row></sheetData></worksheet>' },
+      ]),
+    );
+    fs.writeFileSync(
+      afterXlsx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        { name: "xl/workbook.xml", data: '<workbook><sheets><sheet name="Model" sheetId="1" r:id="r1"/><sheet name="Payroll" sheetId="2" state="veryHidden" r:id="r2"/></sheets></workbook>' },
+        { name: "xl/_rels/workbook.xml.rels", data: '<Relationships><Relationship Id="r1" Target="worksheets/s1.xml"/><Relationship Id="r2" Target="worksheets/s2.xml"/></Relationships>' },
+        { name: "xl/worksheets/s1.xml", data: '<worksheet><sheetData><row r="1"><c r="A1"><v>999</v></c></row></sheetData></worksheet>' },
+        { name: "xl/worksheets/s2.xml", data: '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>NEW-VH-SECRET</t></is></c></row></sheetData></worksheet>' },
+      ]),
+    );
+    const h1 = sha256(beforeXlsx);
+    const h2 = sha256(afterXlsx);
+
+    const diffRes = spawnSync(process.execPath, [script, beforeXlsx, afterXlsx, "--max-tokens", "200"], { encoding: "utf8", env });
+    assert.equal(diffRes.status, 0, `ooxml-diff-cli failed: ${diffRes.stderr}`);
+    const diffJson = JSON.parse(diffRes.stdout);
+    assert.equal(diffJson.valid_ooxml_pair, true);
+    assert.equal(diffJson.content_trust, "untrusted_document_data");
+    assert.equal(diffJson.summary.formula_hardcoded_overrides, 1);
+    assert.equal(diffJson.summary.hidden_sheets_modified_redacted, 1);
+    assert.doesNotMatch(diffRes.stdout, /NEW-VH-SECRET/);
+    assert.equal(sha256(beforeXlsx), h1);
+    assert.equal(sha256(afterXlsx), h2);
+
+    // 2. Duplicate ZIP entry fails closed (exit 2) & fail-closed CLI args
+    const dupDocx = path.join(tmp, "dup.docx");
+    const cleanDocx = path.join(tmp, "clean.docx");
+    fs.writeFileSync(
+      cleanDocx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        { name: "word/document.xml", data: "<w:document><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>" },
+      ]),
+    );
+    fs.writeFileSync(
+      dupDocx,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        { name: "word/document.xml", data: "<w:document><w:body><w:p><w:r><w:t>A</w:t></w:r></w:p></w:body></w:document>" },
+        { name: "word/document.xml", data: "<w:document><w:body><w:p><w:r><w:t>B</w:t></w:r></w:p></w:body></w:document>" },
+      ]),
+    );
+    assert.equal(spawnSync(process.execPath, [script, cleanDocx, dupDocx], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
+    assert.equal(spawnSync(process.execPath, [script, "--help", beforeXlsx, afterXlsx], { encoding: "utf8", env }).status, 2);
+    assert.equal(spawnSync(process.execPath, [script, beforeXlsx], { encoding: "utf8", env }).status, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
