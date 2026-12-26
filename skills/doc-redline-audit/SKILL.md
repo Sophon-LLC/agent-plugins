@@ -8,7 +8,7 @@ license: MIT
 
 Run this zero-dependency offline audit before sending, summarizing, or routing a reviewed Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), or PDF (`.pdf`) file for final human review.
 
-## What It Does (Engine v1.10.0)
+## What It Does (Engine v1.11.0)
 
 - **Six Deterministic Audit Rules (`SOPHON-REDLINE-001`–`006`)**:
   - `SOPHON-REDLINE-001` — Unaccepted tracked changes (`<w:ins>`, `<w:del>`, `<w:moveFrom>`, `<w:moveTo>`, field instructions `<w:instrText>`/`<w:fldSimple>`, table cell revisions `<w:cellIns>`/`<w:cellDel>`/`<w:cellMerge>`, whitespace-only edits, formatting changes, and Excel shared-workbook revision logs `<rcc>`/`<rm>`/`<rdn>`/`<rfmt>`).
