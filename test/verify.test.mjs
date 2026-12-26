@@ -14,6 +14,7 @@ const EXPECTED_SKILLS = [
   "cueoffice-cli-starter",
   "doc-pii-secret-scan",
   "doc-prompt-injection-guard",
+  "doc-redline-audit",
   "doc-safe-ingest",
   "mac-app-trust-check",
   "meeting-notes-protocol",
@@ -162,7 +163,7 @@ test("all JSON plugin & marketplace manifests parse cleanly, align names/version
   }
 });
 
-test("all 14 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
+test("all 15 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
   const actual = fs
     .readdirSync(path.join(ROOT, "skills"), { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -1909,6 +1910,7 @@ test("doc-safe-ingest v1.9.0 handles symlinks, read-only SHA-256 immutability, z
   }
 });
 
+
 test("doc-prompt-injection-guard v1.8.1 handles symlinks, read-only SHA-256 immutability, zero-reinjection defanged output across concealed/hidden layers, SARIF 2.1.0, and fail-closed CLI exit 2", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-inj-skill-test-"));
   const env = cleanTestEnv();
@@ -2081,6 +2083,111 @@ test("doc-safe-ingest v1.9.0 handles symlinks, read-only SHA-256 immutability, z
     );
     assert.equal(strictRun.status, 1, "strict_zero_trust must exit 1 on high injection/PII");
     assert.equal(fs.existsSync(blockedMd), false, "Blocked doc must not write --markdown-out");
+    assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
+    assert.equal(spawnSync(process.execPath, [script, docxPath, "--help"], { encoding: "utf8", env }).status, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("doc-redline-audit works via symlinked skill dir, catches polarity flips, commercial shifts & masked PII/injection with SARIF 2.1.0 and read-only immutability", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-redline-skill-"));
+  const env = cleanTestEnv();
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) {
+      c ^= buf[i];
+      for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const buildZip = (entries) => {
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nb = Buffer.from(e.name, "utf8");
+      const raw = Buffer.from(e.data, "utf8");
+      const comp = zlib.deflateRawSync(raw);
+      const crc = crc32(raw);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(8, 8);
+      lfh.writeUInt32LE(crc, 14);
+      lfh.writeUInt32LE(comp.length, 18);
+      lfh.writeUInt32LE(raw.length, 22);
+      lfh.writeUInt16LE(nb.length, 26);
+      localParts.push(lfh, nb, comp);
+
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0);
+      cdh.writeUInt16LE(20, 4);
+      cdh.writeUInt16LE(20, 6);
+      cdh.writeUInt16LE(8, 10);
+      cdh.writeUInt32LE(crc, 16);
+      cdh.writeUInt32LE(comp.length, 20);
+      cdh.writeUInt32LE(raw.length, 24);
+      cdh.writeUInt16LE(nb.length, 28);
+      cdh.writeUInt32LE(offset, 42);
+      cdParts.push(cdh, nb);
+      offset += lfh.length + nb.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  };
+  try {
+    const linkDir = path.join(tmp, "linked-redline");
+    fs.symlinkSync(path.join(ROOT, "skills/doc-redline-audit"), linkDir);
+    const script = path.join(linkDir, "scripts/doc-redline-cli.mjs");
+
+    const aws = ["AKIA", "IOSFODNN7", "EXAMPLE"].join("");
+    const docxPath = path.join(tmp, "msa.docx");
+    const sarifPath = path.join(tmp, "redline.sarif");
+    const mdPath = path.join(tmp, "redline.md");
+    fs.writeFileSync(
+      docxPath,
+      buildZip([
+        { name: "[Content_Types].xml", data: "<Types/>" },
+        { name: "_rels/.rels", data: "<Relationships/>" },
+        {
+          name: "word/document.xml",
+          data:
+            `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>` +
+            `<w:r><w:t>Vendor </w:t></w:r>` +
+            `<w:del w:id="1" w:author="Counsel" w:date="2026-12-20T00:00:00Z"><w:r><w:delText>shall</w:delText></w:r></w:del>` +
+            `<w:ins w:id="2" w:author="Counterparty" w:date="2026-12-21T00:00:00Z"><w:r><w:t>shall not</w:t></w:r></w:ins>` +
+            `<w:r><w:t> indemnify Buyer up to </w:t></w:r>` +
+            `<w:del w:id="3" w:author="Counsel"><w:r><w:delText>USD 100,000</w:delText></w:r></w:del>` +
+            `<w:ins w:id="4" w:author="Counterparty"><w:r><w:t>USD 500,000 ${aws}</w:t></w:r></w:ins>` +
+            `</w:p></w:body></w:document>`,
+        },
+      ]),
+    );
+    const hBefore = sha256(docxPath);
+    const run = spawnSync(
+      process.execPath,
+      [script, "--policy=signoff_gate", "--fail-on=block", `--sarif=${sarifPath}`, `--markdown-out=${mdPath}`, "--", docxPath],
+      { encoding: "utf8", env },
+    );
+    assert.equal(run.status, 1, `Expected exit 1 on redline blockers, got ${run.status}: ${run.stderr}`);
+    const parsed = JSON.parse(run.stdout);
+    assert.equal(parsed.valid_document, true);
+    assert.equal(parsed.verdict, "REVIEW_BLOCKERS_DETECTED");
+    assert.equal(parsed.manual_review_required, true);
+    assert.equal(parsed.summary.obligation_polarity_flips_count, 1);
+    assert.ok(parsed.summary.material_numeric_shifts_count >= 1);
+    assert.ok(parsed.summary.sensitive_or_injection_hits_count >= 1);
+    assert.ok(!run.stdout.includes(aws), "Redline CLI must never echo raw AWS key");
+    assert.equal(JSON.parse(fs.readFileSync(sarifPath, "utf8")).runs[0].tool.driver.rules.length, 6);
+    assert.ok(fs.readFileSync(mdPath, "utf8").includes("BEGIN_SOPHON_REDLINE_REPORT"));
+    assert.equal(sha256(docxPath), hBefore, "Input DOCX must remain byte-for-byte unchanged");
     assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
     assert.equal(spawnSync(process.execPath, [script, docxPath, "--help"], { encoding: "utf8", env }).status, 2);
   } finally {

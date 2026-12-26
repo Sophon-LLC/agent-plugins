@@ -1,9 +1,9 @@
 {
   "name": "@sophon-llc/agent-plugins",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "private": true,
   "type": "module",
-  "description": "Thirteen zero-dependency, read-only local MIT security/ingestion/firewall/PII/context/diff/quality/lineage/reconcile/hygiene Agent Skills (Safe LLM Document Ingestion & Unified Pre-Flight Firewall, layer-aware OOXML & PDF prompt-injection & steganographic concealment firewall, layer-aware OOXML & PDF PII/secret scanner, offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, Progressive OOXML Context L0/L1/L2 extractor, L3 Semantic OOXML Diff engine, 14-rule OOXML Quality & Excel Formula-Graph Gate, multi-hop OOXML Lineage & Impact Tracer, cross-document OOXML Numeric & Chart Reconciler, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
+  "description": "Fourteen zero-dependency, read-only local MIT security/redline/ingestion/firewall/PII/context/diff/quality/lineage/reconcile/hygiene Agent Skills (Document Redline & Track-Changes/Review-Comment Auditor, Safe LLM Document Ingestion & Unified Pre-Flight Firewall, layer-aware OOXML & PDF prompt-injection & steganographic concealment firewall, layer-aware OOXML & PDF PII/secret scanner, offline Node.js PDF redaction audit, OOXML DOCX/XLSX/PPTX leak & macro audit, Progressive OOXML Context L0/L1/L2 extractor, L3 Semantic OOXML Diff engine, 14-rule OOXML Quality & Excel Formula-Graph Gate, multi-hop OOXML Lineage & Impact Tracer, cross-document OOXML Numeric & Chart Reconciler, invisible Unicode scanner, meeting-recap linter; macOS Gatekeeper/codesign preflight where spctl -a may contact Apple) plus a workflow skill for the separate Freemium Cue Office Desktop app.",
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
