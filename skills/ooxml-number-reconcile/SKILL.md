@@ -19,7 +19,7 @@ node "<skill-dir>/scripts/ooxml-reconcile-cli.mjs" model.xlsx memo.docx --tolera
 node "<skill-dir>/scripts/ooxml-reconcile-cli.mjs" model.xlsx board-deck.pptx --fail-on ungrounded --summary-file summary.md
 ```
 
-For MCP hosts (Google Antigravity, Claude Desktop, Claude Code, ChatGPT, Cursor, Codex), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.8.0, tool `reconcile_ooxml_numbers`, prompt `reconcile-deck-or-memo-against-model`).
+For MCP hosts (Google Antigravity, Claude Desktop, Claude Code, ChatGPT, Cursor, Codex), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.8.1, tool `reconcile_ooxml_numbers`, prompt `reconcile-deck-or-memo-against-model`).
 
 ## What It Reconciles
 

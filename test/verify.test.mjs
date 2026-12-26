@@ -1275,7 +1275,7 @@ test("ooxml-progressive-context v1.2.0 handles symlinks, L0/L1/L2 DOCX/XLSX/PPTX
     fs.writeFileSync(corrupt, "not-a-zip");
     assert.equal(spawnSync(process.execPath, [script, corrupt], { encoding: "utf8", env }).status, 2);
 
-    // 4. v1.3.0 Carbon High hardening: explicit hidden sheet / notes / hidden slide blocked when --include-hidden omitted
+    // 4. v1.3.0 adversarial security hardening: explicit hidden sheet / notes / hidden slide blocked when --include-hidden omitted
     assert.equal(
       spawnSync(process.execPath, [script, xlsxPath, "--level=L2", "--anchor=sheet:Payroll"], { encoding: "utf8", env }).status,
       2,
@@ -1812,7 +1812,7 @@ test("doc-pii-secret-scan v1.7.0 handles symlinks, read-only SHA-256 immutabilit
   }
 });
 
-test("doc-prompt-injection-guard v1.8.0 handles symlinks, read-only SHA-256 immutability, zero-reinjection defanged output across concealed/hidden layers, SARIF 2.1.0, and fail-closed CLI exit 2", () => {
+test("doc-prompt-injection-guard v1.8.1 handles symlinks, read-only SHA-256 immutability, zero-reinjection defanged output across concealed/hidden layers, SARIF 2.1.0, and fail-closed CLI exit 2", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-inj-skill-test-"));
   const env = cleanTestEnv();
   const buildZip = (entries) => {

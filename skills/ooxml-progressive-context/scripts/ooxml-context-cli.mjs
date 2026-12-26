@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ooxml-context-cli — Self-contained, zero-dependency Progressive OOXML Context CLI (L0 / L1 / L2)
+ * sophon-ooxml-context — Zero-dependency Progressive OOXML Context CLI (L0 / L1 / L2)
  * Extract token-budgeted Manifest, Structural Outline, or Targeted Anchor Slices from
  * .docx, .xlsx, and .pptx files offline with inline security preflight & Unicode sanitization.
  *
@@ -13,10 +13,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { extractOoxmlContext, MAX_OOXML_BYTES, CONTEXT_ENGINE_VERSION } from './ooxml-context.mjs';
 
-const USAGE = `ooxml-context-cli v${CONTEXT_ENGINE_VERSION} — Offline Progressive OOXML (.docx/.xlsx/.pptx) Context CLI
+const USAGE = `sophon-ooxml-context v${CONTEXT_ENGINE_VERSION} — Offline Progressive OOXML (.docx/.xlsx/.pptx) Context CLI
 
 Usage:
-  node ooxml-context-cli.mjs <file.docx|xlsx|pptx> [options]
+  sophon-ooxml-context <file.docx|xlsx|pptx> [options]
 
 Options:
   --level L0|L1|L2           Context depth (default: L0)
@@ -99,7 +99,7 @@ if (parsed.help) {
   process.exit(0);
 }
 if (parsed.error) {
-  process.stderr.write(`ooxml-context-cli: ${parsed.error}\n`);
+  process.stderr.write(`sophon-ooxml-context: ${parsed.error}\n`);
   process.exit(2);
 }
 
@@ -108,18 +108,18 @@ let buf;
 try {
   const st = fs.statSync(resolved);
   if (!st.isFile()) {
-    process.stderr.write(`ooxml-context-cli: Not a regular file: ${resolved}\n`);
+    process.stderr.write(`sophon-ooxml-context: Not a regular file: ${resolved}\n`);
     process.exit(2);
   }
   if (st.size === 0 || st.size > MAX_OOXML_BYTES) {
     process.stderr.write(
-      `ooxml-context-cli: File size (${st.size} bytes) must be between 1 byte and ${MAX_OOXML_BYTES} bytes.\n`
+      `sophon-ooxml-context: File size (${st.size} bytes) must be between 1 byte and ${MAX_OOXML_BYTES} bytes.\n`
     );
     process.exit(2);
   }
   buf = fs.readFileSync(resolved);
 } catch (err) {
-  process.stderr.write(`ooxml-context-cli: Cannot read '${resolved}': ${err.code || err.message}\n`);
+  process.stderr.write(`sophon-ooxml-context: Cannot read '${resolved}': ${err.code || err.message}\n`);
   process.exit(2);
 }
 

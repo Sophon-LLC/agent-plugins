@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ooxml-verify-cli — Zero-dependency Deterministic OOXML Quality & Formula-Graph Gate CLI
+ * sophon-ooxml-verify — Zero-dependency Deterministic OOXML Quality & Formula-Graph Gate CLI
  * Verifies .xlsx (formula dependency cycles, missing <v> caches, R1C1 hardcoded-plug overrides,
  * dangling sheets, cached errors, volatile funcs), .docx (placeholders, broken bookmark links,
  * heading skips, ragged/empty tables), and .pptx (placeholders, missing titles, density overflow).
@@ -32,9 +32,15 @@ function displayRelPath(filePath) {
   return rel.split(path.sep).join('/');
 }
 
+const INVISIBLE_DISPLAY_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g;
+
+function stripInvisibleForDisplay(str) {
+  return String(str || '').replace(INVISIBLE_DISPLAY_RE, '');
+}
+
 function escapeMarkdownCell(str) {
-  return String(str || '')
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
+  return stripInvisibleForDisplay(str)
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/&/g, '&amp;')
@@ -47,7 +53,7 @@ function escapeMarkdownCell(str) {
 }
 
 function escapeMarkdownCode(str) {
-  return String(str || '').replace(/[\x00-\x1f\x7f`|<>\[\]&]/g, '_');
+  return stripInvisibleForDisplay(str).replace(/[`|<>\[\]&]/g, '_');
 }
 
 function safeSarifUri(filePath) {
@@ -65,7 +71,7 @@ function buildSarifLog(results) {
       sarifResults.push({
         ruleId: 'SOPHON-VERIFY-009',
         level: 'error',
-        message: { text: `Invalid or rejected OOXML archive (${r.error || 'unreadable'}) in ${uri}.` },
+        message: { text: stripInvisibleForDisplay(`Invalid or rejected OOXML archive (${r.error || 'unreadable'}) in ${uri}.`) },
         locations: [{ physicalLocation: { artifactLocation: { uri } } }],
       });
       continue;
@@ -75,7 +81,7 @@ function buildSarifLog(results) {
       sarifResults.push({
         ruleId: c.rule_id,
         level,
-        message: { text: `[${c.anchor}] ${c.message}` },
+        message: { text: stripInvisibleForDisplay(`[${c.anchor}] ${c.message}`) },
         locations: [{ physicalLocation: { artifactLocation: { uri } } }],
       });
     }
@@ -100,10 +106,10 @@ function buildSarifLog(results) {
 }
 
 function usageText() {
-  return `ooxml-verify-cli v${VERIFY_ENGINE_VERSION} — Offline OOXML Quality & Formula-Graph Gate CLI
+  return `sophon-ooxml-verify v${VERIFY_ENGINE_VERSION} — Offline OOXML Quality & Formula-Graph Gate CLI
 
 Usage:
-  node ooxml-verify-cli.mjs [options] <file-or-dir...>
+  sophon-ooxml-verify [options] <file-or-dir...>
 
 Options:
   --fail-on <error|warning|none>   Fail threshold (default: error)
@@ -334,11 +340,11 @@ if (files.length === 0) {
     if (opts.json) {
       console.log(JSON.stringify({ checked_count: 0, failed_count: 0, results: [] }, null, 2));
     } else {
-      console.log('ooxml-verify-cli: 0 OOXML files found (--allow-empty).');
+      console.log('ooxml-quality-gate: 0 OOXML files found (--allow-empty).');
     }
     process.exit(0);
   }
-  console.error('ooxml-verify-cli: 0 OOXML files matched (pass --allow-empty to permit empty directories).');
+  console.error('sophon-ooxml-verify: 0 OOXML files matched (pass --allow-empty to permit empty directories).');
   process.exit(2);
 }
 

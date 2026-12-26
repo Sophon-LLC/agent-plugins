@@ -1,26 +1,26 @@
 #!/usr/bin/env node
 /**
- * ooxml-diff-cli — Self-contained, zero-dependency L3 Structural & Semantic OOXML Diff CLI
+ * sophon-ooxml-diff — Zero-dependency L3 Structural & Semantic OOXML Diff CLI
  * Compare two versions of a .docx, .xlsx, or .pptx file offline with security delta,
  * formula-override detection, untrusted-data envelope, and strict token budgeting.
  *
  * Exit codes:
  *   0  Valid diff completed
- *   2  Invalid/unreadable file, format mismatch, Zip-Slip/duplicate-ZIP archive, or CLI usage error
+ *   2  Invalid/unreadable file, format mismatch, or CLI usage error
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { diffOoxmlBuffers, MAX_OOXML_BYTES, DIFF_ENGINE_VERSION } from './ooxml-diff.mjs';
 
-const USAGE = `ooxml-diff-cli v${DIFF_ENGINE_VERSION} — Offline L3 Structural OOXML (.docx/.xlsx/.pptx) Diff CLI
+const USAGE = `sophon-ooxml-diff v${DIFF_ENGINE_VERSION} — Offline L3 Structural OOXML (.docx/.xlsx/.pptx) Diff CLI
 
 Usage:
-  node ooxml-diff-cli.mjs <before.docx|xlsx|pptx> <after.docx|xlsx|pptx> [options]
+  sophon-ooxml-diff <before.docx|xlsx|pptx> <after.docx|xlsx|pptx> [options]
 
 Options:
   --max-tokens <N>           Token budget cap (100..16000, default 2000)
-  --include-hidden           Include tracked deletions, vanished text, comment bodies, hidden sheets/slides & notes
+  --include-hidden           Include tracked deletions, vanished text, hidden sheets/slides & notes
   --keep-invisible-unicode   Do not strip hidden Unicode Tag / Bidi / zero-width chars from text
   --json                     Emit machine-readable JSON (default)
   -h, --help                 Show this help (only when passed alone)
@@ -104,18 +104,18 @@ if (parsed.help) {
   process.exit(0);
 }
 if (parsed.error) {
-  process.stderr.write(`ooxml-diff-cli: ${parsed.error}\n`);
+  process.stderr.write(`sophon-ooxml-diff: ${parsed.error}\n`);
   process.exit(2);
 }
 
 const beforeRead = readBoundedFile(parsed.files[0], 'before');
 if (beforeRead.error) {
-  process.stderr.write(`ooxml-diff-cli: ${beforeRead.error}\n`);
+  process.stderr.write(`sophon-ooxml-diff: ${beforeRead.error}\n`);
   process.exit(2);
 }
 const afterRead = readBoundedFile(parsed.files[1], 'after');
 if (afterRead.error) {
-  process.stderr.write(`ooxml-diff-cli: ${afterRead.error}\n`);
+  process.stderr.write(`sophon-ooxml-diff: ${afterRead.error}\n`);
   process.exit(2);
 }
 

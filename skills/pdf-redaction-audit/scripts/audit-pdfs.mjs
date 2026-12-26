@@ -72,9 +72,15 @@ function displayRelPath(filePath) {
   return rel.split(path.sep).join('/');
 }
 
+const INVISIBLE_DISPLAY_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g;
+
+function stripInvisibleForDisplay(str) {
+  return String(str || '').replace(INVISIBLE_DISPLAY_RE, '');
+}
+
 function escapeMarkdownCell(str) {
-  return String(str || '')
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
+  return stripInvisibleForDisplay(str)
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/&/g, '&amp;')
@@ -87,7 +93,7 @@ function escapeMarkdownCell(str) {
 }
 
 function escapeMarkdownCode(str) {
-  return String(str || '').replace(/[\x00-\x1f\x7f`|<>\[\]&]/g, '_');
+  return stripInvisibleForDisplay(str).replace(/[`|<>\[\]&]/g, '_');
 }
 
 function safeSarifUri(filePath) {
@@ -162,8 +168,8 @@ function buildSarifLog(results) {
       {
         tool: {
           driver: {
-            name: 'audit-pdfs',
-            informationUri: 'https://github.com/Sophon-LLC/sophon-mcp',
+            name: 'pdf-redaction-audit',
+            informationUri: 'https://github.com/Sophon-LLC/agent-plugins',
             rules: SARIF_RULES,
           },
         },
@@ -174,7 +180,7 @@ function buildSarifLog(results) {
 }
 
 function usageText() {
-  return 'Usage: node audit-pdfs.mjs [--fail-on high|medium|low|none] [--canary TEXT] [--json] [--sarif PATH] [--summary-file PATH] [--allow-empty] <file-or-dir...>';
+  return 'Usage: node scripts/audit-pdfs.mjs [--fail-on high|medium|low|none] [--canary TEXT] [--json] [--sarif PATH] [--summary-file PATH] [--allow-empty] <file-or-dir...>';
 }
 
 function requireFlagValue(argv, i, flagName) {
@@ -320,7 +326,7 @@ function main() {
   }
   const uniqueFiles = [...new Set(pdfFiles)].sort();
   if (uniqueFiles.length === 0 && !opts.allowEmpty) {
-    console.error('audit-pdfs: 0 PDF files found under target path(s). Pass --allow-empty to permit empty directories.');
+    console.error('node scripts/audit-pdfs.mjs: 0 PDF files found under target path(s). Pass --allow-empty to permit empty directories.');
     process.exit(2);
   }
   const threshold = opts.failOn === 'none' ? 99 : SEVERITY_RANK[opts.failOn];
@@ -402,7 +408,7 @@ function main() {
       }
       lines.push('');
     }
-    lines.push('_Read-only offline static audit (`Sophon-LLC/sophon-mcp` · `audit-pdfs.mjs`). Does not perform OCR or modify files._');
+    lines.push('_Read-only offline static audit (`Sophon-LLC/sophon-mcp` · `node scripts/audit-pdfs.mjs`). Does not perform OCR or modify files._');
     try {
       fs.appendFileSync(opts.summaryFile, lines.join('\n') + '\n', 'utf8');
     } catch (err) {
@@ -441,7 +447,7 @@ function main() {
   if (opts.json) {
     console.log(JSON.stringify(payload, null, 2));
   } else if (results.length === 0) {
-    console.log('audit-pdfs: 0 PDF files found (--allow-empty).');
+    console.log('node scripts/audit-pdfs.mjs: 0 PDF files found (--allow-empty).');
   } else {
     for (const r of results) {
       if (r.risk_level === 'invalid') continue;

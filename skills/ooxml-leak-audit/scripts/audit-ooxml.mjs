@@ -54,9 +54,15 @@ function displayRelPath(filePath) {
   return rel.split(path.sep).join('/');
 }
 
+const INVISIBLE_DISPLAY_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufe00-\ufe0f]|[\udb40][\udc00-\udc7f]/g;
+
+function stripInvisibleForDisplay(str) {
+  return String(str || '').replace(INVISIBLE_DISPLAY_RE, '');
+}
+
 function escapeMarkdownCell(str) {
-  return String(str || '')
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
+  return stripInvisibleForDisplay(str)
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/&/g, '&amp;')
@@ -69,7 +75,7 @@ function escapeMarkdownCell(str) {
 }
 
 function escapeMarkdownCode(str) {
-  return String(str || '').replace(/[\x00-\x1f\x7f`|<>\[\]&]/g, '_');
+  return stripInvisibleForDisplay(str).replace(/[`|<>\[\]&]/g, '_');
 }
 
 function safeSarifUri(filePath) {
@@ -88,7 +94,7 @@ function buildSarifLog(results) {
       sarifResults.push({
         ruleId,
         level,
-        message: { text },
+        message: { text: stripInvisibleForDisplay(text) },
         locations: [{ physicalLocation: { artifactLocation: { uri } } }],
       });
     };
@@ -114,7 +120,7 @@ function buildSarifLog(results) {
       (u.unicode_tag || 0) > 0 ||
       (u.bidi_control || 0) > 0
     ) {
-      emit('SOPHON-OOXML-004', 'error', `High-risk hidden or deleted content leak or invisible Unicode injection detected in ${uri}.`);
+      emit('SOPHON-OOXML-004', 'error', `High-risk hidden or deleted content leak / invisible Unicode injection detected in ${uri}.`);
     }
     if (
       (sig.tracked_insertions_count || 0) > 0 ||
@@ -293,6 +299,7 @@ function collectOoxml(targetPath, out, isExplicitTarget = false) {
     process.exit(2);
   }
   for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
       collectOoxml(path.join(targetPath, entry.name), out, false);
@@ -409,10 +416,20 @@ function main() {
     }
   }
 
+  if (process.env.GITHUB_OUTPUT) {
+    const outLines = [
+      `checked-count=${results.length}`,
+      `failed-count=${failedCount}`,
+      `highest-risk=${highestRisk}`,
+    ];
+    if (opts.sarifFile) outLines.push(`sarif-file=${opts.sarifFile}`);
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, outLines.join('\n') + '\n', 'utf8');
+  }
+
   if (opts.json) {
     console.log(JSON.stringify(payload, null, 2));
   } else if (results.length === 0) {
-    console.log('ooxml-leak-audit: 0 OOXML files found (--allow-empty).');
+    console.log('sophon-ooxml-audit: 0 OOXML files found (--allow-empty).');
   } else {
     for (const r of results) {
       if (r.risk_level === 'invalid') continue;
