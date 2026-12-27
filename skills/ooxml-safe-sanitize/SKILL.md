@@ -25,11 +25,11 @@ Run this zero-dependency offline copy-only sanitizer before sharing or RAG-inges
 # Preview sanitization delta without writing a file
 node <skill-dir>/scripts/ooxml-sanitize-cli.mjs path/to/contract.docx --dry-run
 
-# Generate a verified-clean copy for external sharing (never overwrites original)
-node <skill-dir>/scripts/ooxml-sanitize-cli.mjs path/to/contract.docx --out path/to/contract.clean.docx --preset external_share --fail-on-remaining
+# Generate a sanitized copy for external sharing (never overwrites original)
+node <skill-dir>/scripts/ooxml-sanitize-cli.mjs path/to/contract.docx --out path/to/contract.sanitized.docx --preset external_share --fail-on-remaining
 
 # Reject all redlines instead of accepting, with SHA-256 optimistic concurrency guard
-node <skill-dir>/scripts/ooxml-sanitize-cli.mjs path/to/contract.docx --out path/to/contract.clean.docx --redline-mode reject_all --if-match <sha256>
+node <skill-dir>/scripts/ooxml-sanitize-cli.mjs path/to/contract.docx --out path/to/contract.sanitized.docx --redline-mode reject_all --if-match <sha256>
 ```
 
 ## Exit Codes
