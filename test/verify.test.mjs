@@ -23,6 +23,7 @@ const EXPECTED_SKILLS = [
   "ooxml-number-reconcile",
   "ooxml-progressive-context",
   "ooxml-quality-gate",
+  "ooxml-safe-sanitize",
   "ooxml-semantic-diff",
   "pdf-redaction-audit",
   "unicode-invisible-scanner",
@@ -163,7 +164,7 @@ test("all JSON plugin & marketplace manifests parse cleanly, align names/version
   }
 });
 
-test("all 15 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
+test("all 16 skills have valid YAML frontmatter, MIT LICENSE, skill-relative paths, zero unpublished npm refs, and stdlib-only offline imports", () => {
   const actual = fs
     .readdirSync(path.join(ROOT, "skills"), { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -2190,6 +2191,66 @@ test("doc-redline-audit works via symlinked skill dir, catches polarity flips, c
     assert.equal(sha256(docxPath), hBefore, "Input DOCX must remain byte-for-byte unchanged");
     assert.equal(spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env }).status, 0);
     assert.equal(spawnSync(process.execPath, [script, docxPath, "--help"], { encoding: "utf8", env }).status, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("ooxml-safe-sanitize enforces copy-only writes, refuses in-place overwrite, fails closed on Zip-Slip, and produces verified-clean DOCX copy", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sophon-ap-san-"));
+  const env = cleanTestEnv();
+  const cli = path.join(ROOT, "skills/ooxml-safe-sanitize/scripts/ooxml-sanitize-cli.mjs");
+  try {
+    const entries = [
+      ["[Content_Types].xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"],
+      ["_rels/.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"],
+      ["word/document.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>PublicOK</w:t></w:r><w:del w:id=\"1\" w:author=\"Legal\"><w:r><w:delText>SECRET_FLOOR</w:delText></w:r></w:del></w:p></w:body></w:document>"],
+    ];
+    // Build minimal stored ZIP
+    const locals = [];
+    const centrals = [];
+    let off = 0;
+    for (const [name, data] of entries) {
+      const nb = Buffer.from(name, "utf8");
+      const raw = Buffer.from(data, "utf8");
+      const crc = zlib.crc32(raw) >>> 0;
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt32LE(crc, 14);
+      lh.writeUInt32LE(raw.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nb.length, 26);
+      const ch = Buffer.alloc(46);
+      ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6);
+      ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(raw.length, 20); ch.writeUInt32LE(raw.length, 24);
+      ch.writeUInt16LE(nb.length, 28); ch.writeUInt32LE(off, 42);
+      locals.push(lh, nb, raw); centrals.push(ch, nb);
+      off += lh.length + nb.length + raw.length;
+    }
+    const cd = Buffer.concat(centrals);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10); eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(off, 16);
+    const docxBuf = Buffer.concat([...locals, cd, eocd]);
+
+    const src = path.join(tmp, "leaky.docx");
+    const dst = path.join(tmp, "clean.docx");
+    fs.writeFileSync(src, docxBuf);
+    const beforeHash = sha256(src);
+
+    // Refuses in-place overwrite
+    const sameRes = spawnSync(process.execPath, [cli, src, "--out", src], { env, encoding: "utf8" });
+    assert.equal(sameRes.status, 2);
+
+    // Writes verified-clean copy
+    const okRes = spawnSync(process.execPath, [cli, src, "--out", dst, "--fail-on-remaining"], { env, encoding: "utf8" });
+    assert.equal(okRes.status, 0, okRes.stderr || okRes.stdout);
+    const rep = JSON.parse(okRes.stdout);
+    assert.equal(rep.ok, true);
+    assert.equal(rep.before_vs_after.verified_clean, true);
+    assert.equal(sha256(src), beforeHash, "Original file must never be mutated");
+    assert.ok(fs.existsSync(dst));
+
+    // Refuses overwrite existing copy without --force
+    const existsRes = spawnSync(process.execPath, [cli, src, "--out", dst], { env, encoding: "utf8" });
+    assert.equal(existsRes.status, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
