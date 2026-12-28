@@ -21,7 +21,7 @@ node "<skill-dir>/scripts/ooxml-trace-cli.mjs" msa.docx --target "Confidential I
 node "<skill-dir>/scripts/ooxml-trace-cli.mjs" board-deck.pptx --target "slide:2"
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.7.0, tool `trace_ooxml_lineage`, prompt `trace-office-impact-and-lineage`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.14.3, tool `trace_ooxml_lineage`, prompt `trace-office-impact-and-lineage`).
 
 ## What It Traces
 

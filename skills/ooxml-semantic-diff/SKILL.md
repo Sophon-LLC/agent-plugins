@@ -13,13 +13,13 @@ Use this skill whenever an AI agent needs to compare two versions of a `.docx`, 
 Resolve `scripts/ooxml-diff-cli.mjs` relative to **this `SKILL.md`'s directory** (for example `${CLAUDE_SKILL_DIR}/scripts/ooxml-diff-cli.mjs` in Claude Code or `~/.agents/skills/ooxml-semantic-diff/scripts/ooxml-diff-cli.mjs`):
 
 ```bash
-# Exit codes: 0 = valid diff emitted; 2 = invalid option, unreadable/corrupt/oversized (>10 MiB) file, format mismatch, or Zip-Slip/duplicate-ZIP archive
-node "<skill-dir>/scripts/ooxml-diff-cli.mjs" before.xlsx after.xlsx --max-tokens 2000
+# Exit codes: 0 = pass; 1 = --fail-on gate exceeded; 2 = invalid option, unreadable/corrupt/oversized (>10 MiB) file, format mismatch, or Zip-Slip/duplicate-ZIP archive
+node "<skill-dir>/scripts/ooxml-diff-cli.mjs" before.xlsx after.xlsx --fail-on regression --sarif diff.sarif --max-tokens 2000
 node "<skill-dir>/scripts/ooxml-diff-cli.mjs" v1.docx v2.docx --max-tokens 1500
 node "<skill-dir>/scripts/ooxml-diff-cli.mjs" deck-v1.pptx deck-v2.pptx --include-hidden
 ```
 
-For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.7.0, tool `diff_ooxml_documents`, prompt `diff-office-revisions-safely`).
+For MCP hosts (Claude Desktop, Cursor, Codex, Antigravity), you can also use the live MIT MCP server `Sophon-LLC/sophon-mcp` (Official MCP Registry: `io.github.Sophon-LLC/sophon-mcp` v1.14.3, tool `diff_ooxml_documents`, prompt `diff-office-revisions-safely`).
 
 ## What It Detects
 

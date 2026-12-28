@@ -8,7 +8,7 @@ license: MIT
 
 Run this zero-dependency offline gate before passing any untrusted Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), or PDF (`.pdf`) document into an LLM prompt, RAG vector pipeline, or external share workflow.
 
-## What It Does (Engine v1.9.0)
+## What It Does (Engine v1.12.0)
 
 - **Unified Pre-Flight Security + Prompt-Injection + PII Gate** (`SOPHON-GATE-001`, `SOPHON-INJ-001`–`006`, `SOPHON-PII-001`–`008`).
 - **Layer Quarantine**: Automatically drops `<w:del>`, `<w:vanish>`, comments, `veryHidden`/`hidden` sheets, hidden/orphaned slides, speaker notes, Excel formulas, hidden charts, metadata/`customXml`, PDF `3 Tr` invisible text (with optional `--preserve-ocr` on injection-free image-only scanned PDFs), white-on-white / `<=2pt` micro-font text, PPTX off-slide shapes/tables, and PDF text under dark-box fake redactions (including cross-stream overlays).
