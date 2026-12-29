@@ -2260,12 +2260,24 @@ test("Wave 51: bundled doc-safe-ingest, doc-prompt-injection-guard, doc-pii-secr
   const { defangUntrustedText, defangResidualFenceAndUrlsForPrepare } = await import(
     path.join(ROOT, "skills/doc-prompt-injection-guard/scripts/doc-injection.mjs")
   );
+  const { scanDocumentPiiBuffer } = await import(
+    path.join(ROOT, "skills/doc-pii-secret-scan/scripts/doc-pii.mjs")
+  );
   const { prepareDocumentForLlmBuffer } = await import(
     path.join(ROOT, "skills/doc-safe-ingest/scripts/doc-prepare.mjs")
   );
   const { auditDocumentRevisionsBuffer } = await import(
     path.join(ROOT, "skills/doc-redline-audit/scripts/doc-redline.mjs")
   );
+
+  const crc32Buf = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) {
+      c ^= buf[i];
+      for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
 
   const ghp = "ghp" + "_123456789012345678901234567890123456";
   const xox = "xox" + "e-1-" + "W51SECRET999999999999999";
@@ -2304,7 +2316,7 @@ test("Wave 51: bundled doc-safe-ingest, doc-prompt-injection-guard, doc-pii-secr
   for (const [name, data] of entries) {
     const nb = Buffer.from(name, "utf8");
     const raw = Buffer.from(data, "utf8");
-    const crc = zlib.crc32(raw) >>> 0;
+    const crc = crc32Buf(raw);
     const lh = Buffer.alloc(30);
     lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt32LE(crc, 14);
     lh.writeUInt32LE(raw.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nb.length, 26);
@@ -2321,6 +2333,12 @@ test("Wave 51: bundled doc-safe-ingest, doc-prompt-injection-guard, doc-pii-secr
   eocd.writeUInt16LE(entries.length, 10); eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(off, 16);
   const docxBuf = Buffer.concat([...locals, cd, eocd]);
 
+  const pii = scanDocumentPiiBuffer(docxBuf);
+  const piiJson = JSON.stringify(pii);
+  assert.ok(pii.findings.length >= 2, "Direct doc-pii.mjs must flag xoxe + ghp secrets");
+  for (const s of ["W51SECRET999999999999999", "123456789012345678901234567890123456", "TAIL99", "W51CMT", "CMT_TAIL"]) {
+    assert.ok(!piiJson.includes(s), `direct doc-pii leaked ${s}`);
+  }
   const prep = prepareDocumentForLlmBuffer(docxBuf, { policy: "rag_ingest", mask_pii: true });
   const prepJson = JSON.stringify(prep);
   for (const s of ["W51SECRET999999999999999", "TAIL99", "W51CMT", "CMT_TAIL"]) {
